@@ -29,6 +29,11 @@ import {
   openPosterLogin,
   openPosterExtensions,
   loadLastBatches,
+  recordPostedHistory,
+  getPagePostedHistory,
+  getPostedHistoryStats,
+  deletePostedHistoryItem,
+  scanPageReels,
 } from './fb_poster_bridge.mjs';
 
 const fbLogsBuffer = [];
@@ -1728,7 +1733,17 @@ const server = http.createServer(async (req, res) => {
       openTtcLogin({
         portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
         onLog: (m) => pushLog(m, 'info', 'TTC-LOGIN'),
-      }).catch((err) => pushLog(`Lỗi mở đăng nhập TTC Studio: ${err?.message || err}`, 'error', 'TTC-LOGIN'));
+        onAuthChange: (info) => {
+          broadcast('auth_status', {
+            ...info,
+            ttcReady: Boolean(info.target === 'ttc' ? info.loggedIn : getTtcStatus().hasProfile),
+            fbReady: getFbStatus().hasProfile,
+          });
+        },
+      }).catch((err) => {
+        pushLog(`Lỗi mở đăng nhập TTC Studio: ${err?.message || err}`, 'error', 'TTC-LOGIN');
+        broadcast('auth_status', { target: 'ttc', loggedIn: false, error: err?.message || String(err), ttcReady: getTtcStatus().hasProfile, fbReady: getFbStatus().hasProfile });
+      });
       return sendJson(res, 200, { ok: true, msg: 'Đã mở cửa sổ Chrome đăng nhập TTC Studio.' });
     }
     if (req.method === 'GET' && p === '/api/ttc/status') {
@@ -1743,7 +1758,17 @@ const server = http.createServer(async (req, res) => {
       }
       openFbLogin({
         onLog: (m) => pushLog(m, 'info', 'FB-LOGIN'),
-      }).catch((err) => pushLog(`Lỗi mở đăng nhập Facebook: ${err?.message || err}`, 'error', 'FB-LOGIN'));
+        onAuthChange: (info) => {
+          broadcast('auth_status', {
+            ...info,
+            ttcReady: getTtcStatus().hasProfile,
+            fbReady: Boolean(info.target === 'fb' ? info.loggedIn : getFbStatus().hasProfile),
+          });
+        },
+      }).catch((err) => {
+        pushLog(`Lỗi mở đăng nhập Facebook: ${err?.message || err}`, 'error', 'FB-LOGIN');
+        broadcast('auth_status', { target: 'fb', loggedIn: false, error: err?.message || String(err), ttcReady: getTtcStatus().hasProfile, fbReady: getFbStatus().hasProfile });
+      });
       return sendJson(res, 200, { ok: true, msg: 'Đã mở cửa sổ Chrome đăng nhập Facebook.' });
     }
     if (req.method === 'GET' && p === '/api/fb/status') {
@@ -1756,6 +1781,7 @@ const server = http.createServer(async (req, res) => {
         available: isPosterAvailable(),
         accounts: listPosterAccounts(),
         logs: fbLogsBuffer.slice(-200),
+        ...getPostedHistoryStats(),
       });
     }
 
@@ -1900,6 +1926,38 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'GET' && p === '/api/poster/pages/history') {
+      const pageUrl = String(url.searchParams.get('pageUrl') || '').trim();
+      if (!pageUrl) return sendJson(res, 400, { error: 'Thiếu pageUrl.' });
+      return sendJson(res, 200, getPagePostedHistory(pageUrl));
+    }
+
+    const delHistMatch = p.match(/^\/api\/poster\/pages\/history\/([^/]+)$/);
+    if (req.method === 'DELETE' && delHistMatch) {
+      const hid = decodeURIComponent(delHistMatch[1]);
+      const ok = deletePostedHistoryItem(hid);
+      if (!ok) return sendJson(res, 404, { error: 'Không tìm thấy bản ghi.' });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && p === '/api/poster/pages/scan-reels') {
+      const body = await readJsonBody(req);
+      const pageUrl = String(body.pageUrl || '').trim();
+      const accountName = String(body.accountName || '').trim();
+      if (!/^https?:\/\//i.test(pageUrl)) return sendJson(res, 400, { error: 'Link Page không hợp lệ.' });
+      try {
+        const resScan = await scanPageReels({
+          pageUrl,
+          accountName,
+          maxReels: Number(body.maxReels || 12),
+          onLog: (m) => pushFbLog(accountName || 'SCAN', m, 'info'),
+        });
+        return sendJson(res, 200, { ok: true, ...resScan });
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
+
     if (req.method === 'POST' && p === '/api/poster/dispatch') {
       const body = await readJsonBody(req);
       const assignments = Array.isArray(body.assignments) ? body.assignments : [];
@@ -1932,6 +1990,8 @@ const server = http.createServer(async (req, res) => {
       const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
       const results = [];
       const accList = loadPosterAccounts();
+      const allContentsList = await buildAllContents({ onlyComplete: false });
+      const contentsByItemId = new Map(allContentsList.map((it) => [String(it.itemId), it]));
 
       for (const [nick, rows] of byAcc) {
         const acc = accList.find((x) => x.name === nick);
@@ -1940,6 +2000,7 @@ const server = http.createServer(async (req, res) => {
           continue;
         }
         const batch = writeQueueCsv(nick, rows, stamp);
+        recordPostedHistory(nick, rows, contentsByItemId, startNow ? 'dispatched' : 'csv_saved');
         let started = false;
         let startError = '';
         if (startNow) {

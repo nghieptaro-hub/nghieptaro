@@ -68,7 +68,11 @@ export async function enqueueTtcTask(fn, onLog = () => {}) {
   }
 }
 
-export async function openTtcLogin({ portalUrl = 'https://cms.ttcnetwork.site', onLog = () => {} }) {
+export async function openTtcLogin({
+  portalUrl = 'https://cms.ttcnetwork.site',
+  onLog = () => {},
+  onAuthChange = () => {},
+} = {}) {
   if (_ttcActive || _ttcPending > 0) {
     throw new Error('TTC Studio đang chạy đăng bài tự động — vui lòng chờ hoàn tất rồi mới mở cửa sổ đăng nhập.');
   }
@@ -84,7 +88,58 @@ export async function openTtcLogin({ portalUrl = 'https://cms.ttcnetwork.site', 
   });
   const page = ctx.pages()[0] || (await ctx.newPage());
   await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-  onLog('Hãy đăng nhập TTC Studio trên cửa sổ Chrome vừa mở, vào tới trang "All Articles", rồi đóng cửa sổ đó lại.');
+  onLog('Hãy đăng nhập TTC Studio trên cửa sổ Chrome vừa mở — đăng nhập xong tool sẽ TỰ đóng trình duyệt & cập nhật trạng thái!');
+
+  let closed = false;
+  let notified = false;
+  const finish = (payload) => {
+    if (notified) return;
+    notified = true;
+    try { onAuthChange(payload); } catch {}
+  };
+  ctx.on('close', () => {
+    closed = true;
+    finish({ target: 'ttc', loggedIn: getTtcStatus().hasProfile, closedByUser: true });
+  });
+
+  // Watch asynchronously until user finishes logging into TTC Studio (/partner/yield with no password input)
+  (async () => {
+    const startedAt = Date.now();
+    const maxWaitMs = 5 * 60 * 1000;
+    await new Promise((r) => setTimeout(r, 2000));
+    while (!closed && Date.now() - startedAt < maxWaitMs) {
+      try {
+        const curPages = ctx.pages();
+        const active = curPages.find((pg) => pg.url().startsWith(base)) || curPages[0];
+        if (active && !active.isClosed()) {
+          const u = active.url() || '';
+          if (u.startsWith(base) && /\/partner\b/i.test(u) && !/\/(login|signin|sign-in)/i.test(u)) {
+            const check = await active.evaluate(() => {
+              const hasPass = Boolean(document.querySelector('input[type="password"]'));
+              const txt = document.body?.innerText || '';
+              const hasAuthedUi = Boolean(
+                document.querySelector('select[name="domain"], a[href*="/partner/yield/import"], button[data-yield-import-submit]')
+                || /All Articles|Import Articles|Sign out|TTC Studio/i.test(txt)
+              );
+              return !hasPass && hasAuthedUi;
+            }).catch(() => false);
+            if (check) {
+              onLog('✅ Đã phát hiện đăng nhập TTC Studio thành công — đang lưu phiên & tự đóng trình duyệt...');
+              await new Promise((r) => setTimeout(r, 1500));
+              closed = true;
+              await ctx.close().catch(() => {});
+              finish({ target: 'ttc', loggedIn: true, autoClosed: true });
+              return;
+            }
+          }
+        }
+      } catch {
+        if (closed) return;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  })();
+
   return { ctx, page };
 }
 

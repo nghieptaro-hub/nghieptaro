@@ -1,13 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const POSTER_DIR = path.resolve(__dirname, '..', 'fb-reel-poster');
 const ACCOUNTS_FILE = path.join(POSTER_DIR, 'accounts.json');
 const SCRIPT_FILE = path.join(POSTER_DIR, 'post_reels.mjs');
 const PAGES_STORE_FILE = path.join(__dirname, 'fb_poster_pages.json');
+const POSTED_HISTORY_FILE = path.join(__dirname, 'posted_history.json');
+const REELS_CACHE_FILE = path.join(__dirname, 'page_reels_cache.json');
+const FB_READER_PROFILE_DIR = path.join(__dirname, 'fb-reader-profile');
 const QUEUE_DIR = path.join(__dirname, 'outputs', 'fb_queue');
 const LAST_BATCH_FILE = path.join(QUEUE_DIR, 'last_batches.json');
 
@@ -416,4 +421,308 @@ export function openPosterExtensions(name) {
     stdio: 'ignore',
     windowsVerbatimArguments: true,
   }).unref();
+}
+
+// ================= PER-PAGE POSTED HISTORY & REAL REELS SCANNER =================
+function findChromeExe() {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || undefined;
+}
+
+function normPageKey(u) {
+  return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+}
+
+export function loadPostedHistory() {
+  if (!fs.existsSync(POSTED_HISTORY_FILE)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(POSTED_HISTORY_FILE, 'utf8'));
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePostedHistory(list) {
+  fs.writeFileSync(POSTED_HISTORY_FILE, JSON.stringify(list, null, 2), 'utf8');
+}
+
+export function recordPostedHistory(accountName, rows, contentsByItemId = new Map(), status = 'dispatched') {
+  const hist = loadPostedHistory();
+  const now = Date.now();
+  const iso = new Date(now).toISOString();
+  let added = 0;
+
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const pageUrl = String(r.pageUrl || '').trim();
+    const videoPath = String(r.videoPath || '').trim();
+    if (!pageUrl || !videoPath) continue;
+    const pKey = normPageKey(pageUrl);
+    // Avoid duplicating exact same dispatch within 60 seconds
+    const dup = hist.find((h) =>
+      normPageKey(h.pageUrl) === pKey
+      && h.account === accountName
+      && h.videoPath === videoPath
+      && (now - Date.parse(h.postedAt || 0)) < 60000
+    );
+    if (dup) continue;
+
+    const src = r.itemId ? contentsByItemId.get(String(r.itemId)) : null;
+    hist.unshift({
+      historyId: `ph_${now}_${crypto.randomBytes(3).toString('hex')}`,
+      postedAt: iso,
+      status,
+      account: accountName,
+      pageId: String(r.id || '').trim(),
+      pageUrl,
+      itemId: String(r.itemId || src?.itemId || ''),
+      reelId: String(src?.reelId || ''),
+      reelUrl: String(src?.reelUrl || ''),
+      title: String(src?.title || r.videoName || path.basename(videoPath, path.extname(videoPath))),
+      presetName: String(src?.presetName || ''),
+      project: String(src?.project || ''),
+      videoPath,
+      sourceVideoPath: String(src?.sourceVideoPath || ''),
+      caption: String(r.caption ?? src?.cleanCaption ?? ''),
+      chapUrl: String(r.chapUrl ?? src?.chapUrl ?? ''),
+      scrapedTitle: String(src?.scrapedTitle || ''),
+      scrapedJsonPath: String(src?.scrapedJsonPath || ''),
+      scrapedTxtPath: String(src?.scrapedTxtPath || ''),
+      sourceUrls: Array.isArray(src?.sourceUrls) ? [...src.sourceUrls] : [],
+    });
+    added++;
+  }
+
+  if (added > 0) {
+    savePostedHistory(hist.slice(0, 2000));
+  }
+  return added;
+}
+
+export function deletePostedHistoryItem(historyId) {
+  const hist = loadPostedHistory();
+  const next = hist.filter((h) => h.historyId !== historyId);
+  if (next.length === hist.length) return false;
+  savePostedHistory(next);
+  return true;
+}
+
+export function getPostedHistoryStats() {
+  const hist = loadPostedHistory();
+  const pagesByItem = {}; // itemId -> Set(pageUrl)
+  const itemsByPage = {}; // normPageUrl -> Set(itemId / videoPath)
+  const viaPagesByItem = {}; // itemId -> { account -> Set(pageUrl) }
+  for (const h of hist) {
+    const pKey = normPageKey(h.pageUrl);
+    const acc = String(h.account || '').trim();
+    if (h.itemId) {
+      if (!pagesByItem[h.itemId]) pagesByItem[h.itemId] = new Set();
+      pagesByItem[h.itemId].add(pKey);
+      if (acc) {
+        if (!viaPagesByItem[h.itemId]) viaPagesByItem[h.itemId] = {};
+        if (!viaPagesByItem[h.itemId][acc]) viaPagesByItem[h.itemId][acc] = new Set();
+        viaPagesByItem[h.itemId][acc].add(pKey);
+      }
+    }
+    if (pKey) {
+      if (!itemsByPage[pKey]) itemsByPage[pKey] = new Set();
+      if (h.itemId) itemsByPage[pKey].add(h.itemId);
+      if (h.videoPath) itemsByPage[pKey].add(h.videoPath);
+    }
+  }
+  const postedCountByItem = {};
+  for (const [k, s] of Object.entries(pagesByItem)) postedCountByItem[k] = s.size;
+  const postedKeysByPage = {};
+  for (const [k, s] of Object.entries(itemsByPage)) postedKeysByPage[k] = [...s];
+  const postedViasByItem = {};
+  for (const [itemId, accMap] of Object.entries(viaPagesByItem)) {
+    postedViasByItem[itemId] = {};
+    for (const [acc, set] of Object.entries(accMap)) {
+      postedViasByItem[itemId][acc] = set.size;
+    }
+  }
+  return { postedCountByItem, postedKeysByPage, postedViasByItem };
+}
+
+function loadReelsCache() {
+  if (!fs.existsSync(REELS_CACHE_FILE)) return {};
+  try { return JSON.parse(fs.readFileSync(REELS_CACHE_FILE, 'utf8')) || {}; } catch { return {}; }
+}
+
+function saveReelsCache(obj) {
+  fs.writeFileSync(REELS_CACHE_FILE, JSON.stringify(obj, null, 2), 'utf8');
+}
+
+export function getPagePostedHistory(pageUrl) {
+  const pKey = normPageKey(pageUrl);
+  const history = loadPostedHistory()
+    .filter((h) => normPageKey(h.pageUrl) === pKey)
+    .map((h) => ({
+      ...h,
+      hasVideo: Boolean(h.videoPath && fs.existsSync(h.videoPath)),
+      hasSourceVideo: Boolean(h.sourceVideoPath && fs.existsSync(h.sourceVideoPath)),
+      thumbUrl: h.videoPath && fs.existsSync(h.videoPath) ? `/api/video-thumb?path=${encodeURIComponent(h.videoPath)}` : '',
+    }));
+  const cache = loadReelsCache();
+  return {
+    pageUrl,
+    history,
+    cachedScan: cache[pKey] || null,
+  };
+}
+
+function toReelsTabUrl(pageUrl) {
+  try {
+    const u = new URL(String(pageUrl || '').trim());
+    if (/profile\.php/i.test(u.pathname)) {
+      u.searchParams.set('sk', 'reels_tab');
+      return u.toString();
+    }
+    u.pathname = u.pathname.replace(/\/+$/, '') + '/reels/';
+    u.search = '';
+    return u.toString();
+  } catch {
+    return String(pageUrl || '').trim();
+  }
+}
+
+function parseViewLabelToNum(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!s) return 0;
+  const m = s.match(/([\d.,]+)(K|M|B|N|TR|TY|TỶ)?/i);
+  if (!m) return 0;
+  let numStr = m[1];
+  const suf = (m[2] || '').toUpperCase();
+  if (suf) {
+    numStr = numStr.replace(',', '.');
+    const mult = suf === 'K' || suf === 'N' ? 1e3
+      : suf === 'M' || suf === 'TR' ? 1e6
+      : suf === 'B' || suf === 'TY' || suf === 'TỶ' ? 1e9
+      : 1;
+    const n = parseFloat(numStr);
+    return Number.isFinite(n) ? Math.round(n * mult) : 0;
+  }
+  const n = parseInt(numStr.replace(/[.,]/g, ''), 10);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export async function scanPageReels({
+  pageUrl,
+  accountName = '',
+  maxReels = 12,
+  onLog = () => {},
+}) {
+  const cleanUrl = String(pageUrl || '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) throw new Error('Link Page không hợp lệ.');
+
+  // Choose an idle logged-in Chrome profile (prefer the Page's own VIA profile, fallback to fb-reader-profile)
+  let profileDir = '';
+  let usedProfile = '';
+  if (accountName && !activeWorkers.has(accountName)) {
+    const acc = loadPosterAccounts().find((a) => a.name === accountName);
+    if (acc) {
+      const pd = getProfileDir(acc);
+      if (fs.existsSync(path.join(pd, 'Default'))) {
+        profileDir = pd;
+        usedProfile = accountName;
+      }
+    }
+  }
+  if (!profileDir && fs.existsSync(path.join(FB_READER_PROFILE_DIR, 'Default'))) {
+    profileDir = FB_READER_PROFILE_DIR;
+    usedProfile = 'fb-reader-profile';
+  }
+  if (!profileDir) {
+    throw new Error('Chưa có hồ sơ Chrome Facebook rảnh để quét — hãy đăng nhập FB ở Cài đặt hoặc chờ VIA chạy xong.');
+  }
+
+  const targetUrl = toReelsTabUrl(cleanUrl);
+  const exe = findChromeExe();
+  let ctx = null;
+  try {
+    onLog(`🔎 Đang quét ẩn danh sách Reels của Page (${usedProfile}): ${targetUrl}`);
+    ctx = await chromium.launchPersistentContext(profileDir, {
+      executablePath: exe,
+      headless: true,
+      viewport: { width: 1280, height: 900 },
+      args: ['--no-first-run', '--no-default-browser-check'],
+    });
+    const page = ctx.pages()[0] || (await ctx.newPage());
+    page.setDefaultTimeout(25000);
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(2600);
+
+    const cur = page.url();
+    const passCount = await page.locator('input[name="pass"], input[type="password"]').count().catch(() => 0);
+    if (/\/(checkpoint|recover|two_step_verification)/i.test(cur)) {
+      throw new Error(`Facebook đang yêu cầu xác minh/checkpoint trên "${usedProfile}" — hãy mở Login xử lý trực tiếp.`);
+    }
+    if (/\/login/i.test(cur) || passCount > 0) {
+      throw new Error(`Phiên Facebook "${usedProfile}" đã hết hạn — vui lòng đăng nhập lại.`);
+    }
+
+    // Light scroll to load recent Reels tiles
+    await page.evaluate(() => window.scrollBy(0, 700)).catch(() => {});
+    await page.waitForTimeout(1200);
+
+    const rawItems = await page.evaluate((limit) => {
+      const seen = new Set();
+      const out = [];
+      const links = [...document.querySelectorAll('a[href*="/reel/"]')];
+      for (const a of links) {
+        const href = a.getAttribute('href') || a.href || '';
+        const m = href.match(/\/reel\/(\d+)/);
+        if (!m) continue;
+        const id = m[1];
+        if (seen.has(id)) continue;
+        seen.add(id);
+
+        const img = a.querySelector('img');
+        const thumb = img ? (img.currentSrc || img.src || '') : '';
+        const rawText = (a.innerText || '').replace(/\s+/g, ' ').trim();
+        const aria = (a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        // Extract view token like "12.4K", "1,2 Tr", "532", "8.1K views"
+        const vm = rawText.match(/(\d+(?:[.,]\d+)?\s*(?:K|M|B|N|Tr|Tỷ|Ty)?)(?:\s*(?:views?|lượt xem|plays?))?$/i)
+          || rawText.match(/(\d+(?:[.,]\d+)?\s*(?:K|M|B|N|Tr|Tỷ|Ty))/i);
+        const viewsLabel = vm ? vm[1].trim() : '';
+
+        out.push({
+          reelId: id,
+          reelUrl: `https://www.facebook.com/reel/${id}`,
+          viewsLabel,
+          label: (aria || rawText).slice(0, 140),
+          thumb,
+        });
+        if (out.length >= limit) break;
+      }
+      return out;
+    }, Math.max(3, Math.min(24, Number(maxReels) || 12)));
+
+    const reels = rawItems
+      .map((it) => ({
+        ...it,
+        views: parseViewLabelToNum(it.viewsLabel),
+      }))
+      .sort((a, b) => (b.views || 0) - (a.views || 0));
+
+    const payload = {
+      pageUrl: cleanUrl,
+      targetUrl,
+      scannedAt: new Date().toISOString(),
+      usedProfile,
+      reels,
+    };
+    const cache = loadReelsCache();
+    cache[normPageKey(cleanUrl)] = payload;
+    saveReelsCache(cache);
+    onLog(`✅ Đã quét được ${reels.length} Reels trên Page.`);
+    return payload;
+  } finally {
+    if (ctx) await ctx.close().catch(() => {});
+  }
 }

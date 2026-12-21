@@ -1021,7 +1021,7 @@
                 <span><b>💬 Tự lọc link dưới bình luận chủ Page</b> nếu caption không có link <small style="color:var(--muted);">(chạy ẩn bằng 1 nick FB đã đăng nhập)</small></span>
               </label>
               <label class="pl-chk-row" style="border-color:rgba(99,102,241,.4);background:rgba(99,102,241,.07);">
-                <input type="checkbox" id="plAutoTtc" />
+                <input type="checkbox" id="plAutoTtc" checked />
                 <span><b>🚀 Tự động đăng TTC Studio</b> (Import Drafts → Publish → Chapter Links → lấy Link Chap 1)</span>
               </label>
               <label class="pl-chk-row">
@@ -2122,6 +2122,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn-sm" id="btnFbPostRefresh">↻ Tải lại</button>
+            <button type="button" class="btn-sm" id="btnFbCheckSelectedVias" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Check VIA đã tích</button>
             <button type="button" class="btn-sm" id="btnFbPostAddAcc" style="border-color:#6366f1;color:#c7d2fe;">+ Thêm VIA</button>
             <button type="button" class="btn-red btn-sm" id="btnFbPostStopAll">■ Dừng tất cả</button>
           </div>
@@ -2140,36 +2141,55 @@
           <div id="fbPostAccGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;"></div>
         </div>
 
-        <!-- Card 2: Page & Video Distribution Workbench -->
+        <!-- Card 2: Page & Video Distribution Workbench (Per-VIA independent workspace!) -->
         <div class="set-card">
-          <b style="font-size:14px;display:block;margin-bottom:10px;">2. Phân phối Page &amp; Video đã hoàn thành</b>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <b style="font-size:14px;">2. Phân phối Page &amp; Video riêng cho từng VIA</b>
+            <span id="fbActiveViaBadge" class="badge b-run" style="font-size:11.5px;">Đang làm việc: —</span>
+          </div>
+          <div id="fbViaTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;" id="fbPostDistGrid">
             <!-- Left: Pages -->
             <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                <b style="font-size:12.5px;color:#38bdf8;">A. DANH SÁCH PAGE ĐÍCH</b>
+                <b style="font-size:12.5px;color:#38bdf8;">A. PAGE ĐÍCH CỦA <span id="fbColALabel">—</span></b>
                 <select id="fbPostPageAccSel" style="font-size:11.5px;padding:4px 8px;width:auto;min-width:110px;"></select>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                 <button type="button" class="btn-sm" id="btnFbImportSheetPages" style="border-color:#0ea5e9;color:#7dd3fc;">📥 Nạp Page từ Sheet</button>
                 <button type="button" class="btn-sm" id="btnFbPastePages">📋 Dán list Page</button>
-                <button type="button" class="btn-sm" id="btnFbPagesAll">✓ Hết</button>
-                <button type="button" class="btn-sm" id="btnFbPagesNone">Bỏ</button>
+                <button type="button" class="btn-sm" id="btnFbPagesAll">✓ Hết (lọc)</button>
+                <button type="button" class="btn-sm" id="btnFbPagesNone">Bỏ (lọc)</button>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;align-items:center;">
+                <select id="fbPostPageFilter" style="font-size:11px;padding:4px 6px;width:auto;">
+                  <option value="all">Tất cả Page</option>
+                  <option value="admin">✅ Chỉ Page Còn</option>
+                  <option value="hot">🔥 Reach ≥ 150</option>
+                  <option value="eligible">🕒 Đủ ≥ Xh (đăng được)</option>
+                </select>
+                <select id="fbPostPageSort" style="font-size:11px;padding:4px 6px;width:auto;">
+                  <option value="sheet">Thứ tự Sheet</option>
+                  <option value="max">View cao ↓</option>
+                  <option value="avg">View TB ↓</option>
+                </select>
+                <input type="text" id="fbPostPageSearch" placeholder="Tìm tên Page..." style="font-size:11px;padding:4px 7px;flex:1;min-width:95px;" />
               </div>
               <div id="fbPostPagesMeta" style="font-size:11px;color:var(--muted);margin-bottom:6px;">0 Page được chọn</div>
-              <div id="fbPostPagesList" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
+              <div id="fbPostPagesList" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
             </div>
 
             <!-- Right: Ready Videos -->
             <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                <b style="font-size:12.5px;color:#34d399;">B. VIDEO ĐÃ HOÀN THÀNH</b>
+                <b style="font-size:12.5px;color:#34d399;">B. VIDEO CHO <span id="fbColBLabel">—</span></b>
                 <select id="fbPostVidProj" style="font-size:11.5px;padding:4px 8px;width:auto;max-width:140px;"><option value="">Tất cả dự án</option></select>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
                 <select id="fbPostVidFilter" style="font-size:11.5px;padding:4px 8px;width:auto;">
                   <option value="ready">Sẵn sàng đăng</option>
                   <option value="has_chap">Có Link Chap 1</option>
+                  <option value="unused_via">Chưa đăng ở VIA này</option>
                   <option value="all_video">Tất cả có video</option>
                 </select>
                 <input type="text" id="fbPostVidSearch" placeholder="Tìm tên/caption..." style="font-size:11.5px;padding:4px 8px;flex:1;min-width:90px;" />
@@ -2177,34 +2197,42 @@
                 <button type="button" class="btn-sm" id="btnFbVidsNone">Bỏ</button>
               </div>
               <div id="fbPostVidsMeta" style="font-size:11px;color:var(--muted);margin-bottom:6px;">0 video được chọn</div>
-              <div id="fbPostVidsList" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
+              <div id="fbPostVidsList" style="max-height:310px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
             </div>
           </div>
 
           <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(99,102,241,.08);border:1px solid rgba(99,102,241,.35);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;">
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistPrioritizeChap" checked /> Ưu tiên video có Link Chap 1</label>
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistWrap" /> Lặp vòng tròn nếu ít video hơn Page</label>
-              <label style="display:flex;align-items:center;gap:5px;">Nghỉ: <input type="number" id="fbDistDelay" value="60" min="5" style="width:64px;padding:3px 6px;font-size:12px;" />s</label>
-              <label style="display:flex;align-items:center;gap:5px;">Cách: <input type="number" id="fbDistMinHrs" value="6" min="0" step="0.5" style="width:58px;padding:3px 6px;font-size:12px;" />h</label>
+            <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap;font-size:11.5px;">
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistPrioritizeChap" checked /> Ưu tiên Link Chap 1</label>
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistNoDup" checked /> Tránh trùng Page</label>
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistSpreadPreset" checked /> Chia khác Preset</label>
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistShuffle" /> Đảo ngẫu nhiên</label>
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistWrap" /> Lặp vòng tròn</label>
+              <label style="display:flex;align-items:center;gap:4px;">Nghỉ: <input type="number" id="fbDistDelay" value="60" min="5" style="width:58px;padding:3px 6px;font-size:11.5px;" />s</label>
+              <label style="display:flex;align-items:center;gap:4px;">Cách: <input type="number" id="fbDistMinHrs" value="6" min="0" step="0.5" style="width:52px;padding:3px 6px;font-size:11.5px;" />h</label>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="btnFbAutoPair" style="background:linear-gradient(135deg,#6366f1,#4f46e5);border-color:#818cf8;color:#fff;font-weight:700;">⚡ Tự động ghép cặp (Page ↔ Video)</button>
+              <button type="button" id="btnFbAutoPair" style="background:linear-gradient(135deg,#6366f1,#4f46e5);border-color:#818cf8;color:#fff;font-weight:700;">⚡ Ghép cặp cho <span id="fbPairBtnVia">—</span></button>
             </div>
           </div>
         </div>
 
         <!-- Card 3: Preview Assignments & Launch -->
         <div class="set-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <b style="font-size:14px;">3. Bảng phân phối xem trước (<span id="fbPostAssignCount">0</span> dòng)</b>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <b style="font-size:14px;">3. Bảng phân phối xem trước (<span id="fbPostAssignCount">0</span> dòng)</b>
+              <span id="fbPostAssignWarn" class="badge b-warn" style="display:none;font-size:10.5px;"></span>
+            </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn-sm" id="btnFbClearAssign">🧹 Xóa bảng</button>
               <button type="button" class="btn-sm" id="btnFbSaveCsv">💾 Lưu CSV</button>
-              <button type="button" class="btn-sm" id="btnFbRunTest" style="border-color:#f59e0b;color:#fde68a;">🧪 Chạy thử 1 bài</button>
-              <button type="button" class="btn-green" id="btnFbRunNow">🚀 Chạy đăng ngay (song song)</button>
+              <button type="button" class="btn-sm" id="btnFbRunTest" style="border-color:#f59e0b;color:#fde68a;">🧪 Test 1 bài</button>
+              <button type="button" class="btn-sm" id="btnFbRunOneVia" style="border-color:#10b981;color:#6ee7b7;">▶ Chạy riêng <span id="fbRunOneViaLbl">—</span></button>
+              <button type="button" class="btn-green" id="btnFbRunNow">🚀 Chạy tất cả VIA (song song)</button>
             </div>
           </div>
+          <div id="fbAssignViewTabs" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
           <div style="overflow-x:auto;max-height:320px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
             <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
               <thead>
@@ -2284,8 +2312,11 @@
         <div class="field"><label class="lbl">Cách tối thiểu (giờ)</label><input type="number" id="fbaMinHrs" value="6" min="0" step="0.5" /></div>
       </div>
       <div class="field"><label class="lbl">Tiền tố bình luận Link Chap</label><input type="text" id="fbaPrefix" value="NEXT PART :" /></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-        <button type="button" class="btn-green" id="btnSaveFbAcc">💾 Lưu VIA</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;">
+        <button type="button" class="btn-red btn-sm" id="btnDeleteFbAcc" style="display:none;">🗑 Xóa VIA</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" class="btn-green" id="btnSaveFbAcc">💾 Lưu VIA</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2334,6 +2365,42 @@
           </thead>
           <tbody id="fbPcTbody"></tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- FB Page Posted Videos & Real Reels Scanner Modal -->
+  <div class="modal-bg" id="fbPageVidModal">
+    <div class="modal" style="max-width:980px;width:96vw;max-height:88vh;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div style="min-width:0;">
+          <b id="fbPvTitle" style="font-size:15px;display:block;">📺 Video đã đăng của Page</b>
+          <div id="fbPvSub" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:680px;"></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-sm" id="btnFbPvScan" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Quét Reels trên Page</button>
+          <button type="button" class="btn-sm" id="btnCloseFbPvModal">Đóng</button>
+        </div>
+      </div>
+
+      <div style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
+        <!-- Section 1: Tool-posted history (1-click exact repost!) -->
+        <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+            <b style="font-size:13px;color:#34d399;">1. Video đã đăng / phân phối qua tool (<span id="fbPvHistCount">0</span>)</b>
+            <small style="color:var(--muted);">Bấm <b>🔁 Đăng lại</b> để giữ nguyên 100% Video + Caption + Link Chap 1</small>
+          </div>
+          <div id="fbPvHistList" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <!-- Section 2: Live scanned Reels from Facebook Page -->
+        <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+            <b style="font-size:13px;color:#38bdf8;">2. Reels gần đây quét trực tiếp trên Page (<span id="fbPvScanCount">0</span>)</b>
+            <small id="fbPvScanMeta" style="color:var(--muted);">Bấm "🔎 Quét Reels trên Page" để xem lượt view thật.</small>
+          </div>
+          <div id="fbPvScanGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -5257,16 +5324,34 @@
       } catch (err) { toast(err.message, true); }
     });
     $('btnTtcLogin').addEventListener('click', async () => {
+      const b = $('btnTtcLogin');
+      const badge = $('ttcLoginBadge');
       try {
+        if (badge) { badge.className = 'badge b-run'; badge.textContent = '⏳ Đang chờ đăng nhập...'; }
+        b.disabled = true; b.textContent = '⏳ Đang mở Chrome...';
         await api('/api/ttc/login', { method: 'POST' });
-        toast('Đã mở cửa sổ Chrome đăng nhập TTC Studio — đăng nhập xong đóng cửa sổ lại là dùng được!');
-      } catch (err) { toast(err.message, true); }
+        toast('Đăng nhập xong trên Chrome — tool sẽ TỰ đóng trình duyệt & cập nhật xanh ngay!');
+      } catch (err) {
+        toast(err.message, true);
+        if (typeof loadSystemInfo === 'function') loadSystemInfo(false);
+      } finally {
+        b.disabled = false; b.textContent = '🔐 Đăng nhập TTC Studio (1 lần)';
+      }
     });
     $('btnFbLogin').addEventListener('click', async () => {
+      const b = $('btnFbLogin');
+      const badge = $('fbLoginBadge');
       try {
+        if (badge) { badge.className = 'badge b-run'; badge.textContent = '⏳ Đang chờ đăng nhập...'; }
+        b.disabled = true; b.textContent = '⏳ Đang mở Chrome...';
         await api('/api/fb/login', { method: 'POST' });
-        toast('Đã mở cửa sổ Chrome đăng nhập Facebook — đăng nhập 1 lần rồi đóng cửa sổ lại!');
-      } catch (err) { toast(err.message, true); }
+        toast('Đăng nhập xong trên Chrome — tool sẽ TỰ đóng trình duyệt & cập nhật xanh ngay!');
+      } catch (err) {
+        toast(err.message, true);
+        if (typeof loadSystemInfo === 'function') loadSystemInfo(false);
+      } finally {
+        b.disabled = false; b.textContent = '🔐 Đăng nhập Facebook (1 lần)';
+      }
     });
     $('btnSaveCms').addEventListener('click', async () => {
       try {
@@ -5473,25 +5558,155 @@
       renderLogs();
     });
     es.addEventListener('fb_log', (ev) => {
-      fbPostLogs.push(JSON.parse(ev.data));
+      const entry = JSON.parse(ev.data);
+      fbPostLogs.push(entry);
       if (fbPostLogs.length > 500) fbPostLogs.shift();
+      // Extract live progress hint like "bài 3/10" or "dòng 5" from post_reels.mjs logs
+      if (entry?.name && entry?.text) {
+        const mp = String(entry.text).match(/(?:bài|dòng|row)\s*#?(\d+(?:\s*\/\s*\d+)?)/i);
+        if (mp) {
+          fbLiveProgress[entry.name] = mp[0].replace(/\s+/g, ' ');
+          renderFbPostAccounts();
+        }
+      }
       renderFbPostLogs();
     });
     es.addEventListener('fb_status', (ev) => {
       fbPostAccounts = JSON.parse(ev.data) || [];
       renderFbPostAccounts();
     });
+    es.addEventListener('auth_status', (ev) => {
+      const st = JSON.parse(ev.data || '{}');
+      if ($('ttcLoginBadge') && st.ttcReady !== undefined) {
+        $('ttcLoginBadge').className = 'badge ' + (st.ttcReady ? 'b-ok' : 'b-warn');
+        $('ttcLoginBadge').textContent = st.ttcReady ? 'Đã đăng nhập TTC thành công' : 'Chưa đăng nhập TTC';
+      }
+      if ($('fbLoginBadge') && st.fbReady !== undefined) {
+        $('fbLoginBadge').className = 'badge ' + (st.fbReady ? 'b-ok' : 'b-warn');
+        $('fbLoginBadge').textContent = st.fbReady ? 'Đã đăng nhập FB thành công' : 'Chưa đăng nhập FB';
+      }
+      if (st.autoClosed && st.loggedIn) {
+        toast(st.target === 'ttc'
+          ? '✅ Đăng nhập TTC Studio thành công! Đã tự đóng trình duyệt.'
+          : '✅ Đăng nhập Facebook thành công! Đã tự đóng trình duyệt.');
+      } else if (st.error) {
+        toast(st.error, true);
+      }
+      if (typeof loadSystemInfo === 'function') loadSystemInfo(false);
+    });
 
-    // ================= INTEGRATED FB REEL POSTER JS =================
+    // ================= INTEGRATED FB REEL POSTER JS (PER-VIA WORKSPACES) =================
+    const FB_ASSIGN_LS_KEY = 'reelStudio_fbAssignments_v1';
+    const FB_PERVIA_LS_KEY = 'reelStudio_fbPerVia_v1';
     let fbPostAccounts = [];
     let fbPostLogs = [];
-    let fbPostPagesByAcc = {}; // accName -> [{id,pageUrl,status,avgViews}]
+    let fbLiveProgress = {}; // accName -> "dòng 5"
+    let fbPostedCountByItem = {}; // itemId -> count of unique Pages posted
+    let fbPostedKeysByPage = {}; // normPageUrl -> [itemId/videoPath]
+    let fbPostedViasByItem = {}; // itemId -> { nick1: 2, nick2: 1 }
+    let fbPostPagesByAcc = {}; // accName -> [{id,pageUrl,status,maxViews,avgViews,lastPostHoursAgo}]
     let fbCheckedAccs = new Set();
     let fbCheckedPages = new Set(); // `${accName}||${pageUrl}`
     let fbAllVideos = [];
-    let fbCheckedVids = new Set(); // itemId
-    let fbAssignments = []; // [{account,id,pageUrl,videoPath,videoName,caption,chapUrl,itemId}]
+    let fbAssignments = [];
     let fbCurrentPageAcc = '';
+    let fbAssignViewMode = 'current'; // 'current' | 'all'
+    let fbPerVia = {}; // accName -> { checkedVids: [], pageFilter, pageSort, pageSearch, vidProj, vidFilter, vidSearch, delay, minHrs }
+
+    try {
+      const savedAss = JSON.parse(localStorage.getItem(FB_ASSIGN_LS_KEY) || '[]');
+      if (Array.isArray(savedAss)) fbAssignments = savedAss;
+    } catch {}
+    try {
+      const savedPv = JSON.parse(localStorage.getItem(FB_PERVIA_LS_KEY) || '{}');
+      if (savedPv && typeof savedPv === 'object') fbPerVia = savedPv;
+    } catch {}
+    function persistFbAssignments() {
+      try { localStorage.setItem(FB_ASSIGN_LS_KEY, JSON.stringify(fbAssignments)); } catch {}
+    }
+    function persistFbPerVia() {
+      try { localStorage.setItem(FB_PERVIA_LS_KEY, JSON.stringify(fbPerVia)); } catch {}
+    }
+    function getViaState(name) {
+      const key = name || fbCurrentPageAcc || '_default';
+      if (!fbPerVia[key]) {
+        const acc = fbPostAccounts.find((a) => a.name === key);
+        fbPerVia[key] = {
+          checkedVids: [],
+          pageFilter: 'all',
+          pageSort: 'sheet',
+          pageSearch: '',
+          vidProj: '',
+          vidFilter: 'ready',
+          vidSearch: '',
+          delay: acc ? acc.delaySeconds : 60,
+          minHrs: acc ? acc.minHoursBetweenPosts : 6,
+        };
+      }
+      if (!Array.isArray(fbPerVia[key].checkedVids)) fbPerVia[key].checkedVids = [];
+      return fbPerVia[key];
+    }
+    function syncInputsFromVia(name) {
+      const st = getViaState(name);
+      if ($('fbPostPageFilter')) $('fbPostPageFilter').value = st.pageFilter || 'all';
+      if ($('fbPostPageSort')) $('fbPostPageSort').value = st.pageSort || 'sheet';
+      if ($('fbPostPageSearch')) $('fbPostPageSearch').value = st.pageSearch || '';
+      if ($('fbPostVidProj')) $('fbPostVidProj').value = st.vidProj || '';
+      if ($('fbPostVidFilter')) $('fbPostVidFilter').value = st.vidFilter || 'ready';
+      if ($('fbPostVidSearch')) $('fbPostVidSearch').value = st.vidSearch || '';
+      if ($('fbDistDelay')) $('fbDistDelay').value = st.delay ?? 60;
+      if ($('fbDistMinHrs')) $('fbDistMinHrs').value = st.minHrs ?? 6;
+      if ($('fbActiveViaBadge')) $('fbActiveViaBadge').textContent = name ? `Đang làm việc: ${name}` : 'Đang làm việc: —';
+      if ($('fbColALabel')) $('fbColALabel').textContent = name || '—';
+      if ($('fbColBLabel')) $('fbColBLabel').textContent = name || '—';
+      if ($('fbPairBtnVia')) $('fbPairBtnVia').textContent = name || '—';
+      if ($('fbRunOneViaLbl')) $('fbRunOneViaLbl').textContent = name || '—';
+    }
+    function saveInputsToVia(name) {
+      const st = getViaState(name);
+      if ($('fbPostPageFilter')) st.pageFilter = $('fbPostPageFilter').value;
+      if ($('fbPostPageSort')) st.pageSort = $('fbPostPageSort').value;
+      if ($('fbPostPageSearch')) st.pageSearch = $('fbPostPageSearch').value;
+      if ($('fbPostVidProj')) st.vidProj = $('fbPostVidProj').value;
+      if ($('fbPostVidFilter')) st.vidFilter = $('fbPostVidFilter').value;
+      if ($('fbPostVidSearch')) st.vidSearch = $('fbPostVidSearch').value;
+      if ($('fbDistDelay')) st.delay = Number($('fbDistDelay').value || 60);
+      if ($('fbDistMinHrs')) st.minHrs = Number($('fbDistMinHrs').value || 6);
+      persistFbPerVia();
+    }
+    async function switchActiveVia(name) {
+      if (!name) return;
+      fbCurrentPageAcc = name;
+      syncInputsFromVia(name);
+      renderFbPostAccounts();
+      renderFbViaTabs();
+      if (!fbPostPagesByAcc[name]) await loadFbPagesForAcc(name, false);
+      renderFbPostPages();
+      renderFbPostVideos();
+      renderFbAssignments();
+    }
+    function renderFbViaTabs() {
+      const box = $('fbViaTabs');
+      if (!box) return;
+      box.innerHTML = fbPostAccounts.map((a) => {
+        const active = a.name === fbCurrentPageAcc;
+        const pgCnt = a.savedPagesCount || 0;
+        const qCnt = fbAssignments.filter((r) => r.account === a.name).length;
+        return `<button type="button" class="btn-sm" data-fbviatab="${esc(a.name)}" style="padding:5px 11px;font-size:12px;${active ? 'background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:700;' : 'border-color:var(--border);color:#cbd5e1;'}">${a.running ? '🟢 ' : ''}${esc(a.name)} <small style="opacity:.8;">(${pgCnt}P · ${qCnt} bài)</small></button>`;
+      }).join('');
+    }
+    function normFbPageUrl(u) {
+      return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+    }
+    function getFbMinHours() {
+      const n = Number($('fbDistMinHrs')?.value);
+      return Number.isFinite(n) && n >= 0 ? n : 6;
+    }
+    function findFbPageMeta(account, pageUrl) {
+      const pk = normFbPageUrl(pageUrl);
+      const list = fbPostPagesByAcc[account] || [];
+      return list.find((p) => normFbPageUrl(p.pageUrl) === pk) || null;
+    }
 
     async function loadPosterTab() {
       try {
@@ -5502,6 +5717,9 @@
         $('fbPostMissingWarn').style.display = accRes.available ? 'none' : 'block';
         fbPostAccounts = accRes.accounts || [];
         fbPostLogs = accRes.logs || [];
+        fbPostedCountByItem = accRes.postedCountByItem || {};
+        fbPostedKeysByPage = accRes.postedKeysByPage || {};
+        fbPostedViasByItem = accRes.postedViasByItem || {};
         if (fbCheckedAccs.size === 0 && fbPostAccounts.length > 0) {
           const firstReady = fbPostAccounts.find((a) => a.hasProfile) || fbPostAccounts[0];
           fbCheckedAccs.add(firstReady.name);
@@ -5511,22 +5729,18 @@
         }
         fbAllVideos = (cRes.items || []).filter((it) => it.hasVideo && it.outputPath);
         const projSel = $('fbPostVidProj');
-        const curProj = projSel.value;
         const projs = [...new Set(fbAllVideos.map((x) => x.project).filter(Boolean))];
-        projSel.innerHTML = `<option value="">Tất cả dự án</option>` + projs.map((pr) => `<option value="${esc(pr)}" ${pr === curProj ? 'selected' : ''}>${esc(pr)}</option>`).join('');
+        projSel.innerHTML = `<option value="">Tất cả dự án</option>` + projs.map((pr) => `<option value="${esc(pr)}">${esc(pr)}</option>`).join('');
 
-        // Pre-select ready videos if nothing picked yet
-        if (fbCheckedVids.size === 0) {
-          for (const v of fbAllVideos) {
-            if (v.contentStatus === 'ready') fbCheckedVids.add(v.itemId);
-          }
-        }
+        syncInputsFromVia(fbCurrentPageAcc);
         renderFbPostAccounts();
+        renderFbViaTabs();
         renderFbPostLogs();
         renderFbPostVideos();
         // Load saved pages for all accounts in parallel
         await Promise.all(fbPostAccounts.map((a) => loadFbPagesForAcc(a.name, false)));
         renderFbPostPages();
+        renderFbAssignments();
       } catch (err) {
         toast(`Lỗi tải FB Poster: ${err.message}`, true);
       }
@@ -5549,47 +5763,84 @@
 
       $('fbPostAccGrid').innerHTML = fbPostAccounts.map((a) => {
         const pc = a.pageCheckSummary;
-        const pcText = pc ? `Page còn: ${pc.admin ?? 0} · 🔥 Reach: ${pc.hot ?? 0} · Mất/Lỗi: ${(pc.missing ?? 0) + (pc.error ?? 0)}` : '';
-        const pcBtnLabel = pc ? `📊 Báo cáo (${pc.admin ?? 0}✅/${(pc.missing ?? 0) + (pc.error ?? 0)}❌)` : '📊 Báo cáo Page';
+        const pcText = pc ? `Còn: ${pc.admin ?? 0} · 🔥 Reach: ${pc.hot ?? 0} · Mất/Lỗi: ${(pc.missing ?? 0) + (pc.error ?? 0)}` : '';
+        const pcBtnLabel = pc ? `📊 ${pc.admin ?? 0}✅ / ${(pc.missing ?? 0) + (pc.error ?? 0)}❌` : '📊 Báo cáo';
+        const prog = a.running && fbLiveProgress[a.name] ? ` · ${fbLiveProgress[a.name]}` : '';
+        const isActiveVia = a.name === fbCurrentPageAcc;
         return `
-          <div style="background:rgba(15,23,42,.65);border:1px solid ${a.running ? '#10b981' : (fbCheckedAccs.has(a.name) ? '#6366f1' : 'var(--border)')};border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:7px;">
+          <div data-fbselectvia="${esc(a.name)}" style="cursor:pointer;background:${isActiveVia ? 'rgba(79,70,229,.14)' : 'rgba(15,23,42,.65)'};border:1px solid ${a.running ? '#10b981' : (isActiveVia ? '#818cf8' : (fbCheckedAccs.has(a.name) ? '#6366f1' : 'var(--border)'))};border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:7px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;font-size:13px;">
                 <input type="checkbox" data-fbaccchk="${esc(a.name)}" ${fbCheckedAccs.has(a.name) ? 'checked' : ''} />
                 ${esc(a.name)}
               </label>
-              <span class="badge ${a.running ? 'b-run' : (a.hasProfile ? 'b-ok' : 'b-warn')}">${a.running ? 'Đang chạy' : (a.hasProfile ? 'Chrome OK' : 'Chưa login')}</span>
+              <span class="badge ${a.running ? 'b-run' : (a.hasProfile ? 'b-ok' : 'b-warn')}">${a.running ? `Đang chạy${prog}` : (a.hasProfile ? 'Chrome OK' : 'Chưa login')}</span>
             </div>
-            <div style="font-size:11px;color:var(--muted);line-height:1.45;">
-              Page đã lưu: <b style="color:#e2e8f0;">${a.savedPagesCount || 0}</b> · Nghỉ ${a.delaySeconds}s · Cách ${a.minHoursBetweenPosts}h
+            <div style="font-size:11px;color:var(--muted);line-height:1.45;min-height:32px;">
+              Page: <b style="color:#e2e8f0;">${a.savedPagesCount || 0}</b> · Nghỉ ${a.delaySeconds}s · Cách ${a.minHoursBetweenPosts}h
               ${a.proxyMasked ? `<br/>Proxy: <span style="color:#7dd3fc;">${esc(a.proxyMasked)}</span>` : ''}
               ${pcText ? `<br/><span style="color:#cbd5e1;">${esc(pcText)}</span>` : ''}
             </div>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;">
-              <button type="button" class="btn-sm" data-fbact="login" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;">🔐 Login</button>
-              <button type="button" class="btn-sm" data-fbact="extensions" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;">🧩 Ext</button>
-              <button type="button" class="btn-sm" data-fbact="edit" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;">✏️ Sửa</button>
-              <button type="button" class="btn-sm" data-fbact="check-pages" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;">🔎 Check</button>
-              <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
-              ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch gần nhất">▶ Tiếp</button>` : ''}
-              ${a.running ? `<button type="button" class="btn-red btn-sm" data-fbact="stop" data-fbname="${esc(a.name)}" style="padding:3px 7px;font-size:10.5px;">■ Dừng</button>` : ''}
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
+              <button type="button" class="btn-sm" data-fbact="login" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔐 Login</button>
+              <button type="button" class="btn-sm" data-fbact="extensions" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🧩 Ext</button>
+              <button type="button" class="btn-sm" data-fbact="edit" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">✏️ Sửa</button>
+              <button type="button" class="btn-sm" data-fbact="check-pages" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔎 Check</button>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="flex:1;padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
+              ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch gần nhất">▶ Tiếp</button>` : ''}
+              ${a.running ? `<button type="button" class="btn-red btn-sm" data-fbact="stop" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;">■ Dừng</button>` : ''}
             </div>
           </div>
         `;
       }).join('');
     }
 
+    function getFilteredFbPages() {
+      const name = fbCurrentPageAcc;
+      const all = fbPostPagesByAcc[name] || [];
+      const flt = $('fbPostPageFilter')?.value || 'all';
+      const sortBy = $('fbPostPageSort')?.value || 'sheet';
+      const q = ($('fbPostPageSearch')?.value || '').trim().toLowerCase();
+      const minHrs = getFbMinHours();
+
+      let list = all.filter((pg) => {
+        if (flt === 'admin' && pg.status !== 'admin') return false;
+        if (flt === 'hot' && (pg.maxViews || 0) < 150) return false;
+        if (flt === 'eligible') {
+          if (pg.status === 'missing' || pg.status === 'error' || pg.status === 'view_only') return false;
+          if (Number.isFinite(pg.lastPostHoursAgo) && pg.lastPostHoursAgo < minHrs) return false;
+        }
+        if (q) {
+          const hay = `${pg.id || ''} ${pg.pageName || ''} ${pg.pageUrl || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (sortBy === 'max') list = [...list].sort((a, b) => (b.maxViews || 0) - (a.maxViews || 0));
+      else if (sortBy === 'avg') list = [...list].sort((a, b) => (b.avgViews || 0) - (a.avgViews || 0));
+      return list;
+    }
+
+    function fmtFbAgeShort(h) {
+      if (h === null || h === undefined || !Number.isFinite(h)) return '';
+      return h < 1 ? `${Math.max(1, Math.round(h * 60))}p` : (h < 48 ? `${h.toFixed(1).replace(/\.0$/, '')}h` : `${Math.round(h / 24)}d`);
+    }
+
     function renderFbPostPages() {
       const name = fbCurrentPageAcc;
-      const pages = fbPostPagesByAcc[name] || [];
+      const allPages = fbPostPagesByAcc[name] || [];
+      const pages = getFilteredFbPages();
+      const minHrs = getFbMinHours();
       let totalSelectedAll = 0;
       for (const k of fbCheckedPages) {
         const [acc] = k.split('||');
         if (fbCheckedAccs.has(acc)) totalSelectedAll++;
       }
-      $('fbPostPagesMeta').textContent = `Đang xem ${name || '-'} (${pages.length} Page) · Tổng đã chọn qua các VIA tích: ${totalSelectedAll} Page`;
+      $('fbPostPagesMeta').textContent = `Hiển thị ${pages.length}/${allPages.length} Page (${name || '-'}) · Tổng đã chọn qua các VIA tích: ${totalSelectedAll} Page`;
       if (pages.length === 0) {
-        $('fbPostPagesList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Chưa có Page nào — bấm <b>📥 Nạp Page từ Sheet</b> hoặc <b>📋 Dán list Page</b>.</div>`;
+        $('fbPostPagesList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">${allPages.length === 0 ? 'Chưa có Page nào — bấm <b>📥 Nạp Page từ Sheet</b> hoặc <b>📋 Dán list Page</b>.' : 'Không có Page phù hợp bộ lọc.'}</div>`;
         return;
       }
       $('fbPostPagesList').innerHTML = pages.map((pg, i) => {
@@ -5600,17 +5851,34 @@
           : pg.status === 'error' ? '<span class="badge b-err" style="font-size:9.5px;flex-shrink:0;">Lỗi</span>'
           : '';
         const viewTxt = pg.maxViews > 0 ? fmtFbViews(pg.maxViews) : '';
+        const ageTxt = fmtFbAgeShort(pg.lastPostHoursAgo);
+        const ageTooSoon = ageTxt && pg.lastPostHoursAgo < minHrs;
         const shortUrl = String(pg.pageUrl || '').replace(/^https?:\/\/(www\.)?facebook\.com\//i, '');
         return `
-          <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);cursor:pointer;">
-            <input type="checkbox" data-fbpgchk="${esc(key)}" ${fbCheckedPages.has(key) ? 'checked' : ''} />
-            <span style="color:#94a3b8;font-size:10.5px;max-width:95px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;" title="${esc(pg.id || '')}">${esc(pg.pageName || pg.id || (i + 1))}</span>
-            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cbd5e1;" title="${esc(pg.pageUrl)}">${esc(shortUrl)}</span>
-            ${viewTxt ? `<small style="color:#fbbf24;font-weight:700;flex-shrink:0;">${viewTxt}</small>` : ''}
-            ${stBadge}
-          </label>
+          <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);${ageTooSoon ? 'border-left:2px solid #f59e0b;' : ''}">
+            <label style="display:flex;align-items:center;gap:7px;flex:1;min-width:0;cursor:pointer;">
+              <input type="checkbox" data-fbpgchk="${esc(key)}" ${fbCheckedPages.has(key) ? 'checked' : ''} />
+              <span style="color:#e2e8f0;font-size:11px;font-weight:600;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;" title="${esc(pg.id || '')}">${esc(pg.pageName || pg.id || (i + 1))}</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#94a3b8;font-size:10.5px;" title="${esc(pg.pageUrl)}">${esc(shortUrl)}</span>
+              ${viewTxt ? `<small style="color:#fbbf24;font-weight:700;flex-shrink:0;" title="Max View">${viewTxt}</small>` : ''}
+              ${ageTxt ? `<small style="color:${ageTooSoon ? '#fb923c' : '#34d399'};font-size:10px;flex-shrink:0;" title="Cách bài cuối">${ageTxt}</small>` : ''}
+              ${stBadge}
+            </label>
+            <button type="button" class="btn-sm" data-fbpgvids="${esc(pg.pageUrl)}" data-fbpgacc="${esc(name)}" data-fbpgname="${esc(pg.pageName || pg.id || '')}" title="Xem video đã đăng &amp; quét Reels của Page này" style="padding:2px 6px;font-size:10.5px;flex-shrink:0;border-color:rgba(14,165,233,.45);color:#7dd3fc;">📺</button>
+          </div>
         `;
       }).join('');
+    }
+
+    function getVideoViaUsage(v) {
+      const posted = fbPostedViasByItem[v.itemId] || {};
+      const queued = {};
+      for (const r of fbAssignments) {
+        if (r.itemId === v.itemId || (v.outputPath && r.videoPath === v.outputPath)) {
+          queued[r.account] = (queued[r.account] || 0) + 1;
+        }
+      }
+      return { posted, queued };
     }
 
     function getFilteredFbVideos() {
@@ -5621,53 +5889,108 @@
         if (proj && v.project !== proj) return false;
         if (flt === 'ready' && v.contentStatus !== 'ready') return false;
         if (flt === 'has_chap' && !String(v.chapUrl || '').trim()) return false;
+        if (flt === 'unused_via') {
+          const { posted, queued } = getVideoViaUsage(v);
+          if (posted[fbCurrentPageAcc] || queued[fbCurrentPageAcc]) return false;
+        }
         if (q && !`${v.title || ''} ${v.cleanCaption || ''} ${v.presetName || ''}`.toLowerCase().includes(q)) return false;
         return true;
       });
     }
 
     function renderFbPostVideos() {
+      const st = getViaState(fbCurrentPageAcc);
+      const checkedSet = new Set(st.checkedVids || []);
       const list = getFilteredFbVideos();
-      const selCount = list.filter((v) => fbCheckedVids.has(v.itemId)).length;
-      $('fbPostVidsMeta').textContent = `Hiển thị ${list.length} video · Đã chọn: ${selCount} video`;
+      const selCount = list.filter((v) => checkedSet.has(v.itemId)).length;
+      $('fbPostVidsMeta').textContent = `Hiển thị ${list.length} video · Đã chọn cho ${fbCurrentPageAcc || '—'}: ${selCount} video`;
       if (list.length === 0) {
         $('fbPostVidsList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Không có video phù hợp bộ lọc.</div>`;
         return;
       }
       $('fbPostVidsList').innerHTML = list.map((v) => {
         const hasChap = Boolean(String(v.chapUrl || '').trim());
+        const { posted, queued } = getVideoViaUsage(v);
+        const postedEntries = Object.entries(posted);
+        const queuedEntries = Object.entries(queued);
+        const usedByMe = Boolean(posted[fbCurrentPageAcc] || queued[fbCurrentPageAcc]);
+        const viaBadges = [
+          ...postedEntries.map(([nick, cnt]) => `<span class="badge ${nick === fbCurrentPageAcc ? 'b-err' : 'b-run'}" style="font-size:9.5px;padding:1px 5px;" title="Đã đăng lên ${cnt} Page của ${esc(nick)}">✓ ${esc(nick)} (${cnt}P)</span>`),
+          ...queuedEntries.map(([nick, cnt]) => `<span class="badge b-warn" style="font-size:9.5px;padding:1px 5px;" title="Đang xếp hàng ${cnt} bài trong bảng phân phối của ${esc(nick)}">⏳ ${esc(nick)} (${cnt})</span>`),
+        ].join(' ');
         return `
-          <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);cursor:pointer;">
-            <input type="checkbox" data-fbvidchk="${esc(v.itemId)}" ${fbCheckedVids.has(v.itemId) ? 'checked' : ''} />
+          <label style="display:flex;align-items:center;gap:8px;font-size:11.5px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);${usedByMe ? 'border-left:2px solid #f59e0b;' : ''}cursor:pointer;">
+            <input type="checkbox" data-fbvidchk="${esc(v.itemId)}" ${checkedSet.has(v.itemId) ? 'checked' : ''} />
+            ${v.thumbUrl ? `<img src="${esc(v.thumbUrl)}" loading="lazy" style="width:28px;height:44px;object-fit:cover;border-radius:4px;flex-shrink:0;background:#020617;" onerror="this.style.display='none';" />` : ''}
             <div style="min-width:0;flex:1;">
               <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#e2e8f0;">${esc(v.title || v.presetName || 'Video')}</div>
-              <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((v.cleanCaption || '').slice(0, 80))}</div>
+              <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(v.presetName || '')}</div>
+              ${viaBadges ? `<div style="display:flex;gap:3px;flex-wrap:wrap;margin-top:3px;">${viaBadges}</div>` : ''}
             </div>
-            ${hasChap ? '<span class="badge b-ok" style="font-size:9.5px;">Chap 1</span>' : '<span class="badge b-idle" style="font-size:9.5px;">Chưa Chap</span>'}
+            ${hasChap ? '<span class="badge b-ok" style="font-size:9.5px;flex-shrink:0;">Chap 1</span>' : '<span class="badge b-idle" style="font-size:9.5px;flex-shrink:0;">Chưa Chap</span>'}
           </label>
         `;
       }).join('');
     }
 
     function renderFbAssignments() {
-      $('fbPostAssignCount').textContent = fbAssignments.length;
+      persistFbAssignments();
+      renderFbViaTabs();
+      renderFbPostVideos();
+      const viewTabs = $('fbAssignViewTabs');
+      if (viewTabs) {
+        const curCnt = fbAssignments.filter((r) => r.account === fbCurrentPageAcc).length;
+        viewTabs.innerHTML = [
+          `<button type="button" class="btn-sm" data-fbavtab="current" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'current' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Chỉ ${esc(fbCurrentPageAcc || '—')} (${curCnt})</button>`,
+          `<button type="button" class="btn-sm" data-fbavtab="all" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'all' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Tất cả VIA (${fbAssignments.length})</button>`,
+        ].join('');
+      }
+      const rows = fbAssignments
+        .map((a, idx) => ({ a, idx }))
+        .filter(({ a }) => fbAssignViewMode === 'all' || a.account === fbCurrentPageAcc);
+
+      $('fbPostAssignCount').textContent = rows.length;
       const tb = $('fbPostAssignBody');
-      if (fbAssignments.length === 0) {
-        tb.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px;">Chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Tự động ghép cặp</b>.</td></tr>`;
+      const warnBadge = $('fbPostAssignWarn');
+      if (rows.length === 0) {
+        if (warnBadge) warnBadge.style.display = 'none';
+        tb.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px;">Chưa có dòng phân phối cho <b>${esc(fbAssignViewMode === 'all' ? 'VIA nào' : fbCurrentPageAcc)}</b> — chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Ghép cặp cho ${esc(fbCurrentPageAcc)}</b>.</td></tr>`;
         return;
       }
-      tb.innerHTML = fbAssignments.map((a, i) => `
-        <tr style="border-top:1px solid var(--border);">
-          <td style="padding:5px 8px;color:var(--muted);">${i + 1}</td>
-          <td style="padding:5px 8px;"><b style="color:#a5b4fc;">${esc(a.account)}</b></td>
-          <td style="padding:5px 6px;"><input type="text" data-fba-row="${i}" data-fba-col="id" value="${esc(a.id)}" style="font-size:11px;padding:3px 5px;width:62px;" /></td>
-          <td style="padding:5px 6px;"><input type="text" data-fba-row="${i}" data-fba-col="pageUrl" value="${esc(a.pageUrl)}" style="font-size:11px;padding:3px 5px;min-width:160px;" /></td>
-          <td style="padding:5px 8px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(a.videoPath)}">${esc(a.videoName || a.videoPath)}</td>
-          <td style="padding:5px 6px;"><input type="text" data-fba-row="${i}" data-fba-col="caption" value="${esc(a.caption)}" style="font-size:11px;padding:3px 5px;min-width:150px;" /></td>
-          <td style="padding:5px 6px;"><input type="text" data-fba-row="${i}" data-fba-col="chapUrl" value="${esc(a.chapUrl)}" placeholder="Link Chap 1..." style="font-size:11px;padding:3px 5px;min-width:150px;" /></td>
-          <td style="padding:5px 6px;text-align:center;"><button type="button" class="btn-sm" data-fba-del="${i}" style="padding:2px 6px;font-size:10.5px;color:#fca5a5;">🗑</button></td>
-        </tr>
-      `).join('');
+      const minHrs = getFbMinHours();
+      let warnNoChap = 0;
+      let warnSoon = 0;
+      tb.innerHTML = rows.map(({ a, idx }, seq) => {
+        const meta = findFbPageMeta(a.account, a.pageUrl);
+        const tooSoon = meta && Number.isFinite(meta.lastPostHoursAgo) && meta.lastPostHoursAgo < minHrs;
+        const noChap = !String(a.chapUrl || '').trim();
+        if (noChap) warnNoChap++;
+        if (tooSoon) warnSoon++;
+        const rowBg = tooSoon ? 'background:rgba(245,158,11,.08);' : '';
+        return `
+          <tr style="border-top:1px solid var(--border);${rowBg}">
+            <td style="padding:5px 8px;color:var(--muted);">${seq + 1}</td>
+            <td style="padding:5px 8px;"><b style="color:#a5b4fc;">${esc(a.account)}</b>${tooSoon ? `<div style="font-size:9.5px;color:#fb923c;">⚠ ${fmtFbAgeShort(meta.lastPostHoursAgo)}</div>` : ''}</td>
+            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="id" value="${esc(a.id)}" style="font-size:11px;padding:3px 5px;width:62px;" /></td>
+            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="pageUrl" value="${esc(a.pageUrl)}" style="font-size:11px;padding:3px 5px;min-width:160px;" /></td>
+            <td style="padding:5px 8px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(a.videoPath)}">${esc(a.videoName || a.videoPath)}${a.presetName ? `<div style="font-size:9.5px;color:#94a3b8;">${esc(a.presetName)}</div>` : ''}</td>
+            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="caption" value="${esc(a.caption)}" style="font-size:11px;padding:3px 5px;min-width:150px;" /></td>
+            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="chapUrl" value="${esc(a.chapUrl)}" placeholder="⚠ Thiếu Link Chap 1..." style="font-size:11px;padding:3px 5px;min-width:150px;${noChap ? 'border-color:rgba(245,158,11,.6);' : ''}" /></td>
+            <td style="padding:5px 6px;text-align:center;"><button type="button" class="btn-sm" data-fba-del="${idx}" style="padding:2px 6px;font-size:10.5px;color:#fca5a5;">🗑</button></td>
+          </tr>
+        `;
+      }).join('');
+      if (warnBadge) {
+        const parts = [];
+        if (warnNoChap > 0) parts.push(`${warnNoChap} thiếu Chap 1`);
+        if (warnSoon > 0) parts.push(`${warnSoon} Page < ${minHrs}h`);
+        if (parts.length > 0) {
+          warnBadge.style.display = 'inline-block';
+          warnBadge.textContent = `⚠ ${parts.join(' · ')}`;
+        } else {
+          warnBadge.style.display = 'none';
+        }
+      }
     }
 
     function renderFbPostLogs() {
@@ -5686,6 +6009,18 @@
 
     // Event bindings for FB Poster tab
     $('btnFbPostRefresh').addEventListener('click', loadPosterTab);
+    $('btnFbCheckSelectedVias').addEventListener('click', async () => {
+      const targets = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && a.hasSheet && !a.running);
+      if (targets.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đã có Google Sheet (và đang không chạy)!', true);
+      let ok = 0;
+      for (const a of targets) {
+        try {
+          await api(`/api/poster/accounts/${encodeURIComponent(a.name)}/check-pages`, { method: 'POST' });
+          ok++;
+        } catch (err) { toast(`${a.name}: ${err.message}`, true); }
+      }
+      if (ok > 0) toast(`Đã bắt đầu Check Page ẩn cho ${ok} VIA!`);
+    });
     $('btnFbClearLogs').addEventListener('click', () => { fbPostLogs = []; renderFbPostLogs(); });
     $('btnFbPostStopAll').addEventListener('click', async () => {
       try {
@@ -5693,28 +6028,37 @@
         toast('Đã gửi lệnh dừng tất cả VIA đang chạy.');
       } catch (err) { toast(err.message, true); }
     });
-    $('fbPostPageAccSel').addEventListener('change', async (e) => {
-      fbCurrentPageAcc = e.target.value;
-      await loadFbPagesForAcc(fbCurrentPageAcc, true);
-    });
-    $('fbPostVidFilter').addEventListener('change', renderFbPostVideos);
-    $('fbPostVidProj').addEventListener('change', renderFbPostVideos);
-    $('fbPostVidSearch').addEventListener('input', renderFbPostVideos);
+    $('fbPostPageAccSel').addEventListener('change', (e) => switchActiveVia(e.target.value));
+    $('fbPostPageFilter').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
+    $('fbPostPageSort').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
+    $('fbPostPageSearch').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
+    $('fbDistDelay').addEventListener('input', () => saveInputsToVia(fbCurrentPageAcc));
+    $('fbDistMinHrs').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); renderFbAssignments(); });
+    $('fbPostVidFilter').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
+    $('fbPostVidProj').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
+    $('fbPostVidSearch').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
 
     $('btnFbPagesAll').addEventListener('click', () => {
-      for (const pg of (fbPostPagesByAcc[fbCurrentPageAcc] || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
+      for (const pg of getFilteredFbPages()) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
       renderFbPostPages();
     });
     $('btnFbPagesNone').addEventListener('click', () => {
-      for (const pg of (fbPostPagesByAcc[fbCurrentPageAcc] || [])) fbCheckedPages.delete(`${fbCurrentPageAcc}||${pg.pageUrl}`);
+      for (const pg of getFilteredFbPages()) fbCheckedPages.delete(`${fbCurrentPageAcc}||${pg.pageUrl}`);
       renderFbPostPages();
     });
     $('btnFbVidsAll').addEventListener('click', () => {
-      for (const v of getFilteredFbVideos()) fbCheckedVids.add(v.itemId);
+      const st = getViaState(fbCurrentPageAcc);
+      const set = new Set(st.checkedVids || []);
+      for (const v of getFilteredFbVideos()) set.add(v.itemId);
+      st.checkedVids = [...set];
+      persistFbPerVia();
       renderFbPostVideos();
     });
     $('btnFbVidsNone').addEventListener('click', () => {
-      for (const v of getFilteredFbVideos()) fbCheckedVids.delete(v.itemId);
+      const st = getViaState(fbCurrentPageAcc);
+      const drop = new Set(getFilteredFbVideos().map((v) => v.itemId));
+      st.checkedVids = (st.checkedVids || []).filter((id) => !drop.has(id));
+      persistFbPerVia();
       renderFbPostVideos();
     });
 
@@ -5762,7 +6106,9 @@
     });
 
     // Account modal
+    let editingFbAccName = '';
     function openFbAccModal(acc = null) {
+      editingFbAccName = acc ? acc.name : '';
       $('fbAccModalTitle').textContent = acc ? `Sửa VIA: ${acc.name}` : 'Thêm VIA Facebook mới';
       $('fbaName').value = acc ? acc.name : '';
       $('fbaName').disabled = Boolean(acc);
@@ -5772,7 +6118,24 @@
       $('fbaDelay').value = acc ? acc.delaySeconds : 60;
       $('fbaMinHrs').value = acc ? acc.minHoursBetweenPosts : 6;
       $('fbaPrefix').value = acc ? (acc.commentPrefix || 'NEXT PART :') : 'NEXT PART :';
+      if ($('btnDeleteFbAcc')) $('btnDeleteFbAcc').style.display = acc ? 'inline-flex' : 'none';
       $('fbAccModal').classList.add('open');
+    }
+    if ($('btnDeleteFbAcc')) {
+      $('btnDeleteFbAcc').addEventListener('click', async () => {
+        if (!editingFbAccName) return;
+        if (!confirm(`Xóa VIA "${editingFbAccName}" khỏi danh sách? (Hồ sơ Chrome trên ổ đĩa vẫn giữ nguyên.)`)) return;
+        try {
+          const res = await api(`/api/poster/accounts/${encodeURIComponent(editingFbAccName)}`, { method: 'DELETE' });
+          fbPostAccounts = res.accounts || [];
+          fbCheckedAccs.delete(editingFbAccName);
+          if (fbCurrentPageAcc === editingFbAccName) fbCurrentPageAcc = (fbPostAccounts[0] && fbPostAccounts[0].name) || '';
+          $('fbAccModal').classList.remove('open');
+          renderFbPostAccounts();
+          renderFbPostPages();
+          toast(`Đã xóa VIA "${editingFbAccName}"!`);
+        } catch (err) { toast(err.message, true); }
+      });
     }
     $('btnFbPostAddAcc').addEventListener('click', () => openFbAccModal(null));
     $('btnCloseFbAccModal').addEventListener('click', () => $('fbAccModal').classList.remove('open'));
@@ -5816,12 +6179,27 @@
       }
       const vc = e.target.closest('[data-fbvidchk]');
       if (vc) {
-        if (vc.checked) fbCheckedVids.add(vc.dataset.fbvidchk);
-        else fbCheckedVids.delete(vc.dataset.fbvidchk);
+        const st = getViaState(fbCurrentPageAcc);
+        const set = new Set(st.checkedVids || []);
+        if (vc.checked) set.add(vc.dataset.fbvidchk);
+        else set.delete(vc.dataset.fbvidchk);
+        st.checkedVids = [...set];
+        persistFbPerVia();
         renderFbPostVideos();
       }
     });
     $('tab-poster').addEventListener('click', async (e) => {
+      const vt = e.target.closest('[data-fbviatab]');
+      if (vt) {
+        await switchActiveVia(vt.dataset.fbviatab);
+        return;
+      }
+      const avt = e.target.closest('[data-fbavtab]');
+      if (avt) {
+        fbAssignViewMode = avt.dataset.fbavtab;
+        renderFbAssignments();
+        return;
+      }
       const actBtn = e.target.closest('[data-fbact]');
       if (actBtn) {
         const act = actBtn.dataset.fbact;
@@ -5845,6 +6223,17 @@
       if (delRow) {
         fbAssignments.splice(Number(delRow.dataset.fbaDel), 1);
         renderFbAssignments();
+        return;
+      }
+      const pvBtn = e.target.closest('[data-fbpgvids]');
+      if (pvBtn) {
+        openFbPageVideos(pvBtn.dataset.fbpgvids, pvBtn.dataset.fbpgacc || fbCurrentPageAcc, pvBtn.dataset.fbpgname || '');
+        return;
+      }
+      // Clicking a VIA card switches the independent workspace to that VIA
+      const cardEl = e.target.closest('[data-fbselectvia]');
+      if (cardEl && !e.target.closest('input, button, label')) {
+        await switchActiveVia(cardEl.dataset.fbselectvia);
       }
     });
     $('fbPostAssignBody').addEventListener('input', (e) => {
@@ -5852,59 +6241,131 @@
       if (!inp) return;
       const idx = Number(inp.dataset.fbaRow);
       const col = inp.dataset.fbaCol;
-      if (fbAssignments[idx] && col) fbAssignments[idx][col] = inp.value;
+      if (fbAssignments[idx] && col) {
+        fbAssignments[idx][col] = inp.value;
+        persistFbAssignments();
+      }
     });
 
-    // Auto-pair Pages across checked VIAs with completed Videos!
+    // Per-VIA Smart Auto-Pair: ONLY updates active VIA's queue — NEVER wipes other VIAs!
     $('btnFbAutoPair').addEventListener('click', () => {
-      const selectedPages = [];
-      for (const acc of fbPostAccounts) {
-        if (!fbCheckedAccs.has(acc.name)) continue;
-        for (const pg of (fbPostPagesByAcc[acc.name] || [])) {
-          if (fbCheckedPages.has(`${acc.name}||${pg.pageUrl}`)) {
-            selectedPages.push({ account: acc.name, id: pg.id || '', pageUrl: pg.pageUrl });
-          }
+      const via = fbCurrentPageAcc;
+      if (!via) return toast('Chưa chọn VIA nào!', true);
+      let selectedPages = (fbPostPagesByAcc[via] || [])
+        .filter((pg) => fbCheckedPages.has(`${via}||${pg.pageUrl}`))
+        .map((pg) => ({ account: via, id: pg.id || '', pageUrl: pg.pageUrl }));
+      if (selectedPages.length === 0) return toast(`Hãy tích chọn ít nhất 1 Page đích của ${via}!`, true);
+
+      const st = getViaState(via);
+      const vidSet = new Set(st.checkedVids || []);
+      let selectedVids = getFilteredFbVideos().filter((v) => vidSet.has(v.itemId));
+      if (selectedVids.length === 0) return toast(`Hãy tích chọn ít nhất 1 video cho ${via}!`, true);
+
+      const doShuffle = $('fbDistShuffle')?.checked;
+      const shuffleArr = (arr) => {
+        const copy = [...arr];
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
         }
+        return copy;
+      };
+      if (doShuffle) {
+        selectedPages = shuffleArr(selectedPages);
+        selectedVids = shuffleArr(selectedVids);
       }
-      if (selectedPages.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA và 1 Page đích!', true);
-
-      let selectedVids = getFilteredFbVideos().filter((v) => fbCheckedVids.has(v.itemId));
-      if (selectedVids.length === 0) return toast('Hãy tích chọn ít nhất 1 video đã hoàn thành!', true);
-
       if ($('fbDistPrioritizeChap').checked) {
         selectedVids = [...selectedVids].sort((a, b) => (Boolean(String(b.chapUrl || '').trim()) ? 1 : 0) - (Boolean(String(a.chapUrl || '').trim()) ? 1 : 0));
       }
-      const wrap = $('fbDistWrap').checked;
-      const count = wrap ? selectedPages.length : Math.min(selectedPages.length, selectedVids.length);
-      fbAssignments = [];
-      for (let i = 0; i < count; i++) {
+      if ($('fbDistSpreadPreset')?.checked) {
+        const byPreset = new Map();
+        for (const v of selectedVids) {
+          const key = v.presetId || v.presetName || 'default';
+          if (!byPreset.has(key)) byPreset.set(key, []);
+          byPreset.get(key).push(v);
+        }
+        const queues = [...byPreset.values()];
+        const spread = [];
+        let more = true;
+        while (more) {
+          more = false;
+          for (const q of queues) {
+            if (q.length > 0) { spread.push(q.shift()); more = true; }
+          }
+        }
+        selectedVids = spread;
+      }
+
+      const noDup = Boolean($('fbDistNoDup')?.checked);
+      const wrap = Boolean($('fbDistWrap')?.checked);
+      const usedIdx = new Set();
+      let skippedDup = 0;
+      const newRows = [];
+
+      for (let i = 0; i < selectedPages.length; i++) {
         const pg = selectedPages[i];
-        const v = selectedVids[i % selectedVids.length];
-        fbAssignments.push({
-          account: pg.account,
+        const pKey = normFbPageUrl(pg.pageUrl);
+        const alreadyOnPage = new Set(fbPostedKeysByPage[pKey] || []);
+        const pickVideo = (allowReuse) => {
+          for (let k = 0; k < selectedVids.length; k++) {
+            const idx = (i + k) % selectedVids.length;
+            if (!allowReuse && usedIdx.has(idx)) continue;
+            const v = selectedVids[idx];
+            if (noDup && (alreadyOnPage.has(v.itemId) || alreadyOnPage.has(v.outputPath))) continue;
+            return { idx, v };
+          }
+          return null;
+        };
+        let picked = pickVideo(false);
+        if (!picked && wrap) picked = pickVideo(true);
+        if (!picked) {
+          if (noDup) skippedDup++;
+          if (!wrap && usedIdx.size >= selectedVids.length) break;
+          continue;
+        }
+        usedIdx.add(picked.idx);
+        const v = picked.v;
+        newRows.push({
+          account: via,
           id: pg.id || `R${i + 1}`,
           pageUrl: pg.pageUrl,
           videoPath: v.outputPath,
           videoName: v.title || v.presetName || 'video.mp4',
+          presetName: v.presetName || '',
           caption: v.cleanCaption || '',
           chapUrl: v.chapUrl || '',
           itemId: v.itemId,
         });
       }
+      // Replace ONLY this VIA's rows — keep every other VIA's rows intact!
+      fbAssignments = [...fbAssignments.filter((r) => r.account !== via), ...newRows];
+      fbAssignViewMode = 'current';
       renderFbAssignments();
-      toast(`Đã ghép cặp ${fbAssignments.length} dòng (Page ↔ Video)!`);
+      toast(`Đã ghép ${newRows.length} bài riêng cho ${via}${skippedDup ? ` (bỏ ${skippedDup} cặp trùng Page)` : ''}!`);
     });
 
-    $('btnFbClearAssign').addEventListener('click', () => { fbAssignments = []; renderFbAssignments(); });
+    $('btnFbClearAssign').addEventListener('click', () => {
+      if (fbAssignViewMode === 'all') {
+        if (fbAssignments.length && !confirm('Xóa toàn bộ bảng phân phối của tất cả VIA?')) return;
+        fbAssignments = [];
+      } else {
+        fbAssignments = fbAssignments.filter((r) => r.account !== fbCurrentPageAcc);
+      }
+      renderFbAssignments();
+    });
 
-    async function dispatchFbAssignments(startNow, testOne) {
-      if (fbAssignments.length === 0) return toast('Chưa có dòng phân phối nào!', true);
-      if (startNow && !testOne && !confirm(`Bắt đầu đăng song song ${fbAssignments.length} bài qua các VIA đã chọn?`)) return;
+    async function dispatchFbAssignments(startNow, testOne, onlyCurrentVia = false) {
+      const targetRows = onlyCurrentVia
+        ? fbAssignments.filter((r) => r.account === fbCurrentPageAcc)
+        : fbAssignments;
+      if (targetRows.length === 0) return toast(onlyCurrentVia ? `Chưa có bài nào trong bảng của ${fbCurrentPageAcc}!` : 'Chưa có dòng phân phối nào!', true);
+      const viaSet = [...new Set(targetRows.map((r) => r.account))];
+      if (startNow && !testOne && !confirm(`Bắt đầu đăng ${targetRows.length} bài (${viaSet.join(', ')})?`)) return;
       try {
         const res = await api('/api/poster/dispatch', {
           method: 'POST',
           body: JSON.stringify({
-            assignments: fbAssignments,
+            assignments: targetRows,
             startNow,
             testOne,
             markQueued: true,
@@ -5914,11 +6375,13 @@
         });
         const okCnt = (res.results || []).filter((r) => r.ok).length;
         toast(startNow ? `Đã xuất CSV và khởi chạy ${okCnt} VIA!` : `Đã lưu CSV cho ${okCnt} VIA (outputs/fb_queue)!`);
+        await loadPosterTab();
       } catch (err) { toast(err.message, true); }
     }
-    $('btnFbSaveCsv').addEventListener('click', () => dispatchFbAssignments(false, false));
-    $('btnFbRunTest').addEventListener('click', () => dispatchFbAssignments(true, true));
-    $('btnFbRunNow').addEventListener('click', () => dispatchFbAssignments(true, false));
+    $('btnFbSaveCsv').addEventListener('click', () => dispatchFbAssignments(false, false, fbAssignViewMode === 'current'));
+    $('btnFbRunTest').addEventListener('click', () => dispatchFbAssignments(true, true, true));
+    if ($('btnFbRunOneVia')) $('btnFbRunOneVia').addEventListener('click', () => dispatchFbAssignments(true, false, true));
+    $('btnFbRunNow').addEventListener('click', () => dispatchFbAssignments(true, false, false));
 
     // ================= FB PAGE CHECK REPORT MODAL =================
     let fbPcName = '';
@@ -6020,7 +6483,12 @@
             <td style="padding:6px 9px;text-align:right;font-weight:700;">${maxV > 0 ? fmtFbViews(maxV) : '—'}${fbHeatBadge(maxV, avgV)}</td>
             <td style="padding:6px 9px;text-align:right;">${avgV > 0 ? fmtFbViews(avgV) : '—'}</td>
             <td style="padding:6px 9px;text-align:right;">${fmtAge(r.lastPostHoursAgo)}</td>
-            <td style="padding:6px 9px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><a href="${esc(r.pageUrl)}" target="_blank" style="color:#60a5fa;text-decoration:none;">${esc(r.pageUrl)}</a></td>
+            <td style="padding:6px 9px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <a href="${esc(r.pageUrl)}" target="_blank" style="color:#60a5fa;text-decoration:none;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(r.pageUrl)}</a>
+                <button type="button" class="btn-sm" data-fbpcvids="${esc(r.pageUrl)}" data-fbpcname="${esc(r.pageName || '')}" style="padding:2px 6px;font-size:10px;border-color:rgba(14,165,233,.45);color:#7dd3fc;flex-shrink:0;">📺 Video</button>
+              </div>
+            </td>
           </tr>
         `;
       }).join('');
@@ -6055,6 +6523,193 @@
     });
     $('fbPcSearch').addEventListener('input', renderFbPageReport);
     $('fbPcSort').addEventListener('change', renderFbPageReport);
+    $('fbPcTbody').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fbpcvids]');
+      if (!b) return;
+      openFbPageVideos(b.dataset.fbpcvids, fbPcName, b.dataset.fbpcname || '');
+    });
+
+    // ================= FB PAGE POSTED VIDEOS & REELS SCANNER MODAL =================
+    let fbPvPageUrl = '';
+    let fbPvAccount = '';
+    let fbPvPageName = '';
+    let fbPvHistory = [];
+
+    function renderFbPvHistory() {
+      $('fbPvHistCount').textContent = fbPvHistory.length;
+      const box = $('fbPvHistList');
+      if (fbPvHistory.length === 0) {
+        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool lên Page này. Khi bạn phân phối qua bảng bên dưới, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
+        return;
+      }
+      box.innerHTML = fbPvHistory.map((h, i) => `
+        <div style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;background:rgba(30,41,59,.55);border:1px solid var(--border);">
+          ${h.thumbUrl ? `<img src="${esc(h.thumbUrl)}" style="width:48px;height:76px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;" data-fbpvplay="${i}" />` : ''}
+          <div style="min-width:0;flex:1;font-size:11.5px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <b style="color:#f8fafc;">${esc(h.title)}</b>
+              ${h.presetName ? `<span class="badge b-idle" style="font-size:9.5px;">${esc(h.presetName)}</span>` : ''}
+              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : 'b-warn'}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : 'Đã lưu CSV'}</span>
+              <small style="color:var(--muted);">${esc(h.postedAt ? new Date(h.postedAt).toLocaleString('vi-VN') : '')}</small>
+            </div>
+            <div style="color:#cbd5e1;margin-top:3px;max-height:34px;overflow:hidden;line-height:1.35;">${esc((h.caption || '').slice(0, 160))}</div>
+            <div style="color:#60a5fa;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${h.chapUrl ? `Chap 1: ${esc(h.chapUrl)}` : '<span style="color:#64748b;">Chưa có Link Chap 1</span>'}</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
+              ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvplay="${i}" style="padding:3px 8px;font-size:10.5px;">▶ Xem</button>` : '<span class="badge b-err" style="font-size:9.5px;">Mất file video</span>'}
+              ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;">🔁 Đăng lại (giữ nguyên thông tin)</button>` : ''}
+              ${h.itemId ? `<button type="button" class="btn-sm" data-fbpvclone="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(139,92,246,.55);color:#ddd6fe;">🎨 Nhân bản Preset</button>` : ''}
+              <button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderFbPvScan(scan) {
+      const reels = scan?.reels || [];
+      $('fbPvScanCount').textContent = reels.length;
+      $('fbPvScanMeta').textContent = scan?.scannedAt
+        ? `Cập nhật: ${new Date(scan.scannedAt).toLocaleString('vi-VN')} (qua ${scan.usedProfile || 'Chrome'})`
+        : 'Bấm "🔎 Quét Reels trên Page" để xem lượt view thật.';
+      const grid = $('fbPvScanGrid');
+      if (reels.length === 0) {
+        grid.innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Chưa có dữ liệu quét Reels — bấm nút <b>🔎 Quét Reels trên Page</b> ở góc trên.</div>`;
+        return;
+      }
+      grid.innerHTML = reels.map((rl) => {
+        const hot = (rl.views || 0) >= 1000 ? 'border-color:rgba(245,158,11,.6);' : '';
+        return `
+          <div style="background:rgba(30,41,59,.55);border:1px solid var(--border);${hot}border-radius:8px;overflow:hidden;display:flex;flex-direction:column;">
+            <div style="position:relative;aspect-ratio:9/12;background:#020617;overflow:hidden;">
+              ${rl.thumb ? `<img src="${esc(rl.thumb)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';" />` : ''}
+              <span style="position:absolute;bottom:5px;left:5px;background:rgba(0,0,0,.75);color:${(rl.views || 0) >= 1000 ? '#fbbf24' : '#fff'};font-size:11px;font-weight:700;padding:2px 6px;border-radius:5px;">👁 ${esc(rl.viewsLabel || fmtFbViews(rl.views || 0))}</span>
+            </div>
+            <div style="padding:7px;display:flex;flex-direction:column;gap:5px;font-size:11px;">
+              <div style="color:#cbd5e1;max-height:30px;overflow:hidden;line-height:1.3;">${esc(rl.label || `Reel #${rl.reelId}`)}</div>
+              <div style="display:flex;gap:4px;">
+                <a href="${esc(rl.reelUrl)}" target="_blank" class="btn-sm" style="flex:1;text-align:center;text-decoration:none;padding:3px 5px;font-size:10px;">↗ Mở</a>
+                <button type="button" class="btn-sm" data-fbpvsendauto="${esc(rl.reelUrl)}" style="flex:1;padding:3px 5px;font-size:10px;border-color:#6366f1;color:#c7d2fe;">⚡ Tải lại</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function openFbPageVideos(pageUrl, accountName = '', pageName = '') {
+      fbPvPageUrl = pageUrl;
+      fbPvAccount = accountName || fbCurrentPageAcc || '';
+      fbPvPageName = pageName || '';
+      $('fbPvTitle').textContent = `📺 Video đã đăng — ${pageName || pageUrl}`;
+      $('fbPvSub').textContent = pageUrl;
+      $('fbPvHistList').innerHTML = `<div style="font-size:12px;color:var(--muted);padding:10px;">Đang tải...</div>`;
+      $('fbPvScanGrid').innerHTML = '';
+      $('fbPageVidModal').classList.add('open');
+      try {
+        const res = await api(`/api/poster/pages/history?pageUrl=${encodeURIComponent(pageUrl)}`);
+        fbPvHistory = res.history || [];
+        renderFbPvHistory();
+        renderFbPvScan(res.cachedScan || null);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    }
+    $('btnCloseFbPvModal').addEventListener('click', () => $('fbPageVidModal').classList.remove('open'));
+    $('fbPageVidModal').addEventListener('click', (e) => { if (e.target === $('fbPageVidModal')) $('fbPageVidModal').classList.remove('open'); });
+    $('btnFbPvScan').addEventListener('click', async () => {
+      if (!fbPvPageUrl) return;
+      const b = $('btnFbPvScan');
+      b.disabled = true; b.textContent = '⏳ Đang quét ẩn...';
+      try {
+        const res = await api('/api/poster/pages/scan-reels', {
+          method: 'POST',
+          body: JSON.stringify({ pageUrl: fbPvPageUrl, accountName: fbPvAccount, maxReels: 12 }),
+        });
+        renderFbPvScan(res);
+        toast(`Đã quét ${(res.reels || []).length} Reels trên Page!`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        b.disabled = false; b.textContent = '🔎 Quét Reels trên Page';
+      }
+    });
+    $('fbPageVidModal').addEventListener('click', async (e) => {
+      const play = e.target.closest('[data-fbpvplay]');
+      if (play) {
+        const h = fbPvHistory[Number(play.dataset.fbpvplay)];
+        if (h && h.videoPath) {
+          $('vidModalTitle').textContent = h.title || 'Xem video';
+          $('vidModalPlayer').src = `/api/file?path=${encodeURIComponent(h.videoPath)}`;
+          $('vidModal').classList.add('open');
+          $('vidModalPlayer').play().catch(() => {});
+        }
+        return;
+      }
+      const rep = e.target.closest('[data-fbpvrepost]');
+      if (rep) {
+        const h = fbPvHistory[Number(rep.dataset.fbpvrepost)];
+        if (!h) return;
+        fbAssignments.push({
+          account: h.account || fbPvAccount || fbCurrentPageAcc,
+          id: h.pageId || `R${fbAssignments.length + 1}`,
+          pageUrl: fbPvPageUrl || h.pageUrl,
+          videoPath: h.videoPath,
+          videoName: h.title || 'video.mp4',
+          caption: h.caption || '',
+          chapUrl: h.chapUrl || '',
+          itemId: h.itemId || '',
+        });
+        renderFbAssignments();
+        $('fbPageVidModal').classList.remove('open');
+        $('fbPcModal').classList.remove('open');
+        toast('Đã đưa video vào Bảng phân phối (giữ nguyên Video + Caption + Link Chap 1)!');
+        return;
+      }
+      const cl = e.target.closest('[data-fbpvclone]');
+      if (cl) {
+        const h = fbPvHistory[Number(cl.dataset.fbpvclone)];
+        if (!h || !h.itemId) return;
+        // Ensure kcItems is loaded so clone modal highlights existing presets
+        if (!kcItems || kcItems.length === 0) {
+          try { const cr = await api('/api/contents'); kcItems = cr.items || []; } catch {}
+        }
+        const match = kcItems.find((x) => x.itemId === h.itemId) || {
+          itemId: h.itemId,
+          reelId: h.reelId,
+          title: h.title,
+          presetName: h.presetName,
+          chapUrl: h.chapUrl,
+          hasSourceVideo: h.hasSourceVideo,
+          thumbUrl: h.thumbUrl,
+          project: h.project,
+        };
+        openClonePresetModal(match);
+        return;
+      }
+      const del = e.target.closest('[data-fbpvdel]');
+      if (del) {
+        const hid = del.dataset.fbpvdel;
+        if (!confirm('Xóa bản ghi này khỏi lịch sử Page? (File video vẫn giữ nguyên.)')) return;
+        try {
+          await api(`/api/poster/pages/history/${encodeURIComponent(hid)}`, { method: 'DELETE' });
+          fbPvHistory = fbPvHistory.filter((x) => x.historyId !== hid);
+          renderFbPvHistory();
+          toast('Đã xóa khỏi lịch sử Page.');
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      const sendAuto = e.target.closest('[data-fbpvsendauto]');
+      if (sendAuto) {
+        const rlUrl = sendAuto.dataset.fbpvsendauto;
+        const cur = ($('reelUrls').value || '').trim();
+        $('reelUrls').value = cur ? `${cur}\n${rlUrl}` : rlUrl;
+        $('reelUrls').dispatchEvent(new Event('input'));
+        $('fbPageVidModal').classList.remove('open');
+        $('fbPcModal').classList.remove('open');
+        switchTab('pipeline');
+        toast('Đã nạp link Reel sang Auto Pipeline (tự tải + lọc link cmt + cào báo + render)!');
+      }
+    });
   </script>
 </body>
 </html>
