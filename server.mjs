@@ -411,6 +411,7 @@ const server = http.createServer(async (req, res) => {
         startRow: Number(body.startRow ?? existing.startRow ?? 3),
         endRow: body.endRow ? Number(body.endRow) : undefined,
         delaySeconds: Number(body.delaySeconds ?? existing.delaySeconds ?? 60),
+        minHoursBetweenPosts: body.minHoursBetweenPosts !== undefined ? Number(body.minHoursBetweenPosts) : Number(existing.minHoursBetweenPosts ?? 6),
         notifTimeoutSeconds: Number(body.notifTimeoutSeconds ?? existing.notifTimeoutSeconds ?? 360),
         commentPrefix: body.commentPrefix !== undefined ? String(body.commentPrefix) : (existing.commentPrefix ?? 'NEXT PART :'),
         skipUnavailable: body.skipUnavailable !== undefined ? Boolean(body.skipUnavailable) : (existing.skipUnavailable ?? true),

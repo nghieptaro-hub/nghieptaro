@@ -1,6 +1,6 @@
 {
-  "version": "1.4.1",
-  "note": "Check Page chỉ lấy view của 3 bài Reel gần nhất.",
+  "version": "1.5.0",
+  "note": "Tự động kiểm tra thời gian bài Reel gần nhất trên Page — bỏ qua nếu chưa đủ số giờ cách nhau (mặc định 6 giờ, chỉnh được trong Cài đặt). Báo cáo Check Page hiển thị thêm cột Bài cuối.",
   "files": [
     "post_reels.mjs",
     "server.mjs",

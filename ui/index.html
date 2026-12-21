@@ -500,9 +500,13 @@
             <input type="number" id="fDelay" min="0" value="60" />
           </div>
           <div class="field">
-            <label>Chờ thông báo Reel (giây)</label>
-            <input type="number" id="fNotif" min="30" value="360" />
+            <label>Cách bài cũ trên Page ≥ (giờ, 0 = tắt)</label>
+            <input type="number" id="fMinHours" min="0" step="0.5" value="6" />
           </div>
+        </div>
+        <div class="field">
+          <label>Chờ thông báo Reel (giây)</label>
+          <input type="number" id="fNotif" min="30" value="360" />
         </div>
         <div class="field">
           <label>Dòng chữ trước link Chap</label>
@@ -620,6 +624,7 @@
               <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);width:150px;">View gần đây</th>
               <th style="text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);width:110px;">Cao nhất</th>
               <th style="text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);width:76px;">TB view</th>
+              <th style="text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);width:86px;">Bài cuối</th>
               <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);">Link Page</th>
             </tr>
           </thead>
@@ -747,6 +752,7 @@
             <div class="meta-row">
               <span>Dòng ${a.startRow}${a.endRow ? '→' + a.endRow : '→hết'}</span>
               <span>Nghỉ ${a.delaySeconds}s</span>
+              <span>${Number(a.minHoursBetweenPosts ?? 6) > 0 ? 'Cách bài ≥ ' + Number(a.minHoursBetweenPosts ?? 6) + 'h' : 'Không giới hạn giờ'}</span>
               <span>Chờ TB ${a.notifTimeoutSeconds ?? 360}s</span>
               <span>${a.skipUnavailable !== false ? 'Tự bỏ Page lỗi' : 'Dừng khi Page lỗi'}</span>
               <span title="${a.hasProxy ? esc(a.proxyDisplay) : 'Dùng mạng trực tiếp'}">${a.hasProxy ? 'Proxy: ' + esc(a.proxyDisplay) : 'Không proxy'}</span>
@@ -820,6 +826,7 @@
       $('fStartRow').value = acc?.startRow ?? 3;
       $('fEndRow').value = acc?.endRow ?? '';
       $('fDelay').value = acc?.delaySeconds ?? 60;
+      $('fMinHours').value = acc?.minHoursBetweenPosts ?? 6;
       $('fNotif').value = acc?.notifTimeoutSeconds ?? 360;
       $('fPrefix').value = acc?.commentPrefix ?? 'NEXT PART :';
       $('fSkip').checked = acc ? acc.skipUnavailable !== false : true;
@@ -995,9 +1002,15 @@
 
       const tbody = $('pcTbody');
       if (rows.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="padding:18px;text-align:center;color:var(--muted);">Không có dòng nào phù hợp.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" style="padding:18px;text-align:center;color:var(--muted);">Không có dòng nào phù hợp.</td></tr>`;
         return;
       }
+      const fmtAge = (h) => {
+        if (h === null || h === undefined || !Number.isFinite(h)) return '<span style="color:var(--muted);">—</span>';
+        const txt = h < 1 ? `${Math.max(1, Math.round(h * 60))}p` : (h < 48 ? `${h.toFixed(1).replace(/\.0$/, '')}h` : `${Math.round(h / 24)}d`);
+        const color = h < 6 ? 'var(--warn);font-weight:700' : 'var(--success)';
+        return `<span style="color:${color};">${txt}</span>`;
+      };
       tbody.innerHTML = rows.map((r) => {
         const badge = r.status === 'admin'
           ? '<span class="badge ok">✅ Quản lý được</span>'
@@ -1019,6 +1032,7 @@
             <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-family:Consolas,monospace;font-size:12px;">${recentTxt}</td>
             <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;">${maxV > 0 ? fmtViews(maxV) : '—'}${heatBadge(maxV, avgV)}</td>
             <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;">${avgV > 0 ? fmtViews(avgV) : '—'}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;">${fmtAge(r.lastPostHoursAgo)}</td>
             <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;word-break:break-all;font-size:11.5px;color:var(--muted);">${esc(r.pageUrl)}</td>
           </tr>
         `;
@@ -1250,6 +1264,7 @@
             startRow: Number($('fStartRow').value || 3),
             endRow: $('fEndRow').value ? Number($('fEndRow').value) : null,
             delaySeconds: Number($('fDelay').value || 60),
+            minHoursBetweenPosts: Number($('fMinHours').value ?? 6),
             notifTimeoutSeconds: Number($('fNotif').value || 360),
             commentPrefix: $('fPrefix').value,
             skipUnavailable: $('fSkip').checked,

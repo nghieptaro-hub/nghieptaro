@@ -65,6 +65,9 @@ const START_ROW = Number(args.start || fileConfig.startRow || 4);
 const END_ROW = args.end ? Number(args.end) : (fileConfig.endRow ? Number(fileConfig.endRow) : Infinity);
 const LIMIT = args.limit ? Number(args.limit) : Infinity;
 const DELAY_SEC = Number(args.delay || fileConfig.delaySeconds || 60);
+const MIN_HOURS_BETWEEN_POSTS = args['min-hours'] !== undefined
+  ? Number(args['min-hours'])
+  : Number(fileConfig.minHoursBetweenPosts ?? 6);
 const INITIAL_DELAY_SEC = Number(args['initial-delay'] || fileConfig.initialDelaySeconds || 0);
 const COMMENT_PREFIX = fileConfig.commentPrefix ?? 'NEXT PART :';
 const DRY_RUN = Boolean(args['dry-run']);
@@ -726,6 +729,8 @@ async function checkPagesStatus(context, firstPage, targetRows) {
       let maxViews = 0;
       let avgViews = 0;
       let totalViews = 0;
+      let lastPostHoursAgo = null;
+      let lastPostAt = null;
 
       if (!/^https?:\/\/(www\.)?facebook\.com\//i.test(row.pageUrl)) {
         status = 'missing';
@@ -803,6 +808,12 @@ async function checkPagesStatus(context, firstPage, targetRows) {
               }
               if (maxViews >= 150) summary.hot++;
 
+              const timeInfo = await extractLatestReelTime(workerPage);
+              if (timeInfo) {
+                lastPostHoursAgo = timeInfo.hoursAgo;
+                lastPostAt = timeInfo.lastPostAt;
+              }
+
               const canSwitch = await workerPage.getByRole('button', { name: /^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i }).first().isVisible().catch(() => false);
               const canManage = await workerPage.locator(
                 'text=/Manage Page|Quản lý trang|Professional dashboard|Business Dashboard|What\'s on your mind|Bạn đang nghĩ gì/i'
@@ -839,13 +850,16 @@ async function checkPagesStatus(context, firstPage, targetRows) {
         maxViews,
         avgViews,
         totalViews,
+        lastPostHoursAgo,
+        lastPostAt,
       });
 
       const icon = status === 'admin' ? '✅ CÒN (QL)' : (status === 'view_only' ? '👀 CHỈ XEM' : (status === 'missing' ? '❌ KHÔNG CÒN' : '⚠️ LỖI'));
+      const ageInfo = lastPostHoursAgo !== null ? ` | Bài cuối: ${formatHoursAgo(lastPostHoursAgo)}` : '';
       const viewInfo = recentViews.length > 0
         ? ` | Views: [${recentLabels.join(', ')}] (max ${formatCompactViews(maxViews)}, TB ${formatCompactViews(avgViews)})${maxViews >= 1000 ? ' 🔥' : (maxViews >= 150 ? ' ⚡' : '')}`
         : (status === 'admin' || status === 'view_only' ? ' | Chưa thấy Reel' : '');
-      log(`Dòng ${String(row.rowNum).padStart(3)} | ${icon}${pageName ? ` | ${pageName}` : ''}${viewInfo} | ${row.pageUrl}`);
+      log(`Dòng ${String(row.rowNum).padStart(3)} | ${icon}${pageName ? ` | ${pageName}` : ''}${ageInfo}${viewInfo} | ${row.pageUrl}`);
       writeReport(false);
     }
   };
@@ -854,6 +868,60 @@ async function checkPagesStatus(context, firstPage, targetRows) {
   writeReport(true);
   log(`Hoàn tất kiểm tra ${summary.total} Page → ✅ QL được: ${summary.admin} | 🔥 Có reach (≥150 view): ${summary.hot} | 👀 Chỉ xem: ${summary.viewOnly} | ❌ Không còn: ${summary.missing} | ⚠️ Lỗi: ${summary.error}`);
   log(`Báo cáo đã lưu tại: ${reportFile}`);
+}
+
+async function extractLatestReelTime(page) {
+  const res = await page.evaluate(() => {
+    const html = document.documentElement.innerHTML;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const minValid = nowSec - 86400 * 365 * 5;
+    const maxValid = nowSec + 300;
+    const matches = html.match(/"creation_time":(\d{10})/g) || [];
+    let latestTs = 0;
+    for (const m of matches) {
+      const ts = Number(m.split(':')[1]);
+      if (Number.isFinite(ts) && ts >= minValid && ts <= maxValid && ts > latestTs) {
+        latestTs = ts;
+      }
+    }
+    return { nowSec, latestTs };
+  }).catch(() => ({ nowSec: Math.floor(Date.now() / 1000), latestTs: 0 }));
+
+  if (!res.latestTs) return null;
+  const hoursAgo = Math.max(0, (res.nowSec - res.latestTs) / 3600);
+  return {
+    latestTs: res.latestTs,
+    lastPostAt: new Date(res.latestTs * 1000).toISOString(),
+    hoursAgo: Number(hoursAgo.toFixed(2)),
+  };
+}
+
+function formatHoursAgo(hours) {
+  if (hours === null || hours === undefined || !Number.isFinite(hours)) return 'Chưa có bài';
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} phút trước`;
+  if (hours < 48) return `${hours.toFixed(1).replace(/\.0$/, '')} giờ trước`;
+  return `${Math.round(hours / 24)} ngày trước`;
+}
+
+async function checkRecentPostCooldown(page, pageUrl, minHours) {
+  if (!minHours || minHours <= 0) return;
+  const reelsUrl = toReelsTabUrl(pageUrl);
+  log(`Kiểm tra thời gian bài Reel gần nhất (yêu cầu cách ≥ ${minHours} giờ)...`);
+  await page.goto(reelsUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await sleep(2500);
+  const info = await extractLatestReelTime(page);
+  if (!info) {
+    log('Chưa thấy bài Reel nào trước đó → đủ điều kiện đăng.');
+  } else if (info.hoursAgo < minHours) {
+    throw new SkipRowError(
+      `Page vừa đăng Reel ${formatHoursAgo(info.hoursAgo)} (chưa đủ ${minHours} giờ cách nhau)`
+    );
+  } else {
+    log(`✅ Bài Reel gần nhất cách đây ${formatHoursAgo(info.hoursAgo)} (≥ ${minHours} giờ) → tiếp tục đăng.`);
+  }
+  // Return to main Page URL to open Create post cleanly
+  await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await sleep(2500);
 }
 
 async function processRow(page, row) {
@@ -875,6 +943,10 @@ async function processRow(page, row) {
   ).first().isVisible().catch(() => false);
   if (unavailable) {
     throw new SkipRowError(`Page không khả dụng ("This content isn't available right now"): ${row.pageUrl}`);
+  }
+
+  if (MIN_HOURS_BETWEEN_POSTS > 0) {
+    await checkRecentPostCooldown(page, row.pageUrl, MIN_HOURS_BETWEEN_POSTS);
   }
 
   await switchIntoPageIfNeeded(page);
