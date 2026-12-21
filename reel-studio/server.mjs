@@ -1,0 +1,2534 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { downloadReel, resolveBinary, unwrapRedirectUrl } from './downloader.mjs';
+import { renderWithPreset, probeVideo, resolveEsrgan } from './renderer.mjs';
+import { exportExcel, exportCsv } from './exporter.mjs';
+import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.mjs';
+import { scrapeStoryUrl } from './scraper.mjs';
+import { openTtcLogin, getTtcStatus, getTtcQueueStatus, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
+import { openFbLogin, getFbStatus, extractLinkFromReelComments } from './fb_comments.mjs';
+import {
+  isPosterAvailable,
+  validPosterName,
+  loadPosterAccounts,
+  savePosterAccounts,
+  listPosterAccounts,
+  getPageCheckReport,
+  getSavedPagesForAccount,
+  savePagesForAccount,
+  importPagesFromSheet,
+  writeQueueCsv,
+  spawnPosterWorker,
+  stopPosterWorker,
+  stopAllPosterWorkers,
+  openPosterLogin,
+  openPosterExtensions,
+  loadLastBatches,
+} from './fb_poster_bridge.mjs';
+
+const fbLogsBuffer = [];
+function pushFbLog(name, text, level = 'info') {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const entry = {
+    ts: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+    name,
+    text: clean,
+    level,
+  };
+  fbLogsBuffer.push(entry);
+  if (fbLogsBuffer.length > 500) fbLogsBuffer.shift();
+  broadcast('fb_log', entry);
+  pushLog(clean, level === 'error' ? 'error' : (level === 'warn' ? 'warn' : 'info'), `POSTER:${name}`);
+}
+function broadcastFbStatus(list) {
+  broadcast('fb_status', list || listPosterAccounts());
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 3457);
+const UI_FILE = path.join(__dirname, 'ui', 'index.html');
+const PRESETS_FILE = path.join(__dirname, 'presets.json');
+const SETTINGS_FILE = path.join(__dirname, 'settings.json');
+const JOBS_FILE = path.join(__dirname, 'jobs.json');
+const PROJECTS_FILE = path.join(__dirname, 'projects.json');
+const MANUAL_FILE = path.join(__dirname, 'manual_contents.json');
+const VERSION_FILE = path.join(__dirname, 'version.json');
+const DEFAULT_UPDATE_URL = 'https://raw.githubusercontent.com/nghieptaro-hub/nghieptaro/main/reel-studio';
+const ALLOWED_UPDATE_FILES = [
+  'server.mjs',
+  'downloader.mjs',
+  'scraper.mjs',
+  'renderer.mjs',
+  'subtitles.mjs',
+  'exporter.mjs',
+  'ttc_publisher.mjs',
+  'fb_comments.mjs',
+  'fb_poster_bridge.mjs',
+  'ui/index.html',
+  'Start_ReelStudio.bat',
+  'fb-reel-poster/post_reels.mjs',
+];
+
+function loadLocalVersion() {
+  if (!fs.existsSync(VERSION_FILE)) return { version: '1.1.0', note: '' };
+  try {
+    const d = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
+    return d && d.version ? d : { version: '1.1.0', note: '' };
+  } catch {
+    return { version: '1.1.0', note: '' };
+  }
+}
+
+function resolveUpdateTarget(rel) {
+  if (rel === 'fb-reel-poster/post_reels.mjs') {
+    return path.resolve(__dirname, '..', 'fb-reel-poster', 'post_reels.mjs');
+  }
+  return path.join(__dirname, rel);
+}
+
+function compareVersions(a, b) {
+  const pa = String(a || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na !== nb) return na > nb ? 1 : -1;
+  }
+  return 0;
+}
+
+function getUpdateBaseUrl() {
+  const cfg = loadSettings();
+  return String(cfg.updateUrl || DEFAULT_UPDATE_URL).trim().replace(/\/+$/, '');
+}
+
+async function fetchRemoteVersion() {
+  const baseUrl = getUpdateBaseUrl();
+  const res = await fetch(`${baseUrl}/version.json?t=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`Chưa tải được version.json từ GitHub (HTTP ${res.status}). Hãy đảm bảo đã upload thư mục "reel-studio" lên repo.`);
+  }
+  const remote = await res.json();
+  if (!remote || !remote.version) {
+    throw new Error('File version.json trên GitHub không hợp lệ.');
+  }
+  return { baseUrl, remote };
+}
+
+function checkJsSyntax(filePath) {
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, ['--check', filePath], { windowsHide: true });
+    let err = '';
+    c.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    c.on('error', reject);
+    c.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Lỗi cú pháp JS trong ${path.basename(filePath)}: ${err.trim().slice(0, 180)}`));
+    });
+  });
+}
+const DOWNLOADS_DIR = path.join(__dirname, 'downloads');
+const OUTPUTS_DIR = path.join(__dirname, 'outputs');
+const PREVIEWS_DIR = path.join(__dirname, 'previews');
+const THUMBS_DIR = path.join(PREVIEWS_DIR, 'thumbs');
+const ASSETS_DIR = path.join(__dirname, 'assets');
+const ICONS_DIR = path.join(ASSETS_DIR, 'icons');
+const ICONS_CATALOG = path.join(ICONS_DIR, 'catalog.json');
+const OUTROS_DIR = path.join(__dirname, 'outros');
+const OUTROS_CATALOG = path.join(OUTROS_DIR, 'catalog.json');
+const FONTS_DIR = path.join(__dirname, 'fonts');
+const LUTS_DIR = path.join(__dirname, 'luts');
+
+for (const d of [DOWNLOADS_DIR, OUTPUTS_DIR, PREVIEWS_DIR, THUMBS_DIR, ASSETS_DIR, ICONS_DIR, OUTROS_DIR, FONTS_DIR, LUTS_DIR]) {
+  fs.mkdirSync(d, { recursive: true });
+}
+
+const mediaMetaCache = new Map(); // path|mtimeMs -> { size, width, height, duration }
+function getDiskFreeGb(dirPath) {
+  return getDiskInfo(dirPath).freeGb;
+}
+
+function getDiskInfo(dirPath) {
+  try {
+    const target = fs.existsSync(dirPath) ? dirPath : __dirname;
+    const st = fs.statfsSync(target);
+    const total = Number(st.blocks) * Number(st.bsize);
+    const free = Number(st.bavail) * Number(st.bsize);
+    const usedPct = total > 0 ? Math.round(((total - free) / total) * 100) : 0;
+    return {
+      freeGb: Number((free / (1024 ** 3)).toFixed(1)),
+      totalGb: Number((total / (1024 ** 3)).toFixed(1)),
+      usedPct,
+    };
+  } catch {
+    return { freeGb: null, totalGb: null, usedPct: 0 };
+  }
+}
+
+function getDirSizeBytes(dirPath) {
+  let total = 0;
+  if (!dirPath || !fs.existsSync(dirPath)) return 0;
+  const walk = (d, depth = 0) => {
+    if (depth > 4) return;
+    let ents = [];
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const full = path.join(d, e.name);
+      try {
+        if (e.isDirectory()) walk(full, depth + 1);
+        else total += fs.statSync(full).size;
+      } catch {}
+    }
+  };
+  walk(dirPath);
+  return total;
+}
+
+let cachedHw = null;
+function detectHardware(force = false) {
+  if (cachedHw && !force) return cachedHw;
+  const cpuThreads = (os.cpus() || []).length || 4;
+  const ramGb = Number((os.totalmem() / (1024 ** 3)).toFixed(1));
+  let gpuName = 'Đồ họa tích hợp / CPU';
+  let gpuAccel = 'none'; // 'amf' | 'nvenc' | 'none'
+  try {
+    const r = spawn('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join " | "'], { windowsHide: true });
+    // Quick synchronous probe only on explicit scan via execSync isn't imported; keep fast fallback
+    r.kill();
+  } catch {}
+  cachedHw = { cpuThreads, ramGb, gpuName, gpuAccel };
+  return cachedHw;
+}
+
+function probeHardwareAsync() {
+  return new Promise((resolve) => {
+    const cpuThreads = (os.cpus() || []).length || 4;
+    const ramGb = Number((os.totalmem() / (1024 ** 3)).toFixed(1));
+    const recommended = cpuThreads >= 16 && ramGb >= 16 ? 2 : (cpuThreads >= 8 && ramGb >= 8 ? 2 : 1);
+    const child = spawn('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join " | "'], { windowsHide: true });
+    let out = '';
+    child.stdout.on('data', (c) => { out += c.toString('utf8'); });
+    const done = () => {
+      const gpuName = out.trim() || 'Đồ họa tích hợp / CPU';
+      let gpuAccel = 'none';
+      if (/nvidia|geforce|rtx|gtx|quadro/i.test(gpuName)) gpuAccel = 'nvenc';
+      else if (/radeon|amd/i.test(gpuName)) gpuAccel = 'amf';
+      cachedHw = { cpuThreads, ramGb, gpuName, gpuAccel, recommended };
+      resolve(cachedHw);
+    };
+    child.on('close', done);
+    child.on('error', done);
+  });
+}
+
+function loadProjects() {
+  return loadJson(PROJECTS_FILE, []);
+}
+
+function loadManualContents() {
+  return loadJson(MANUAL_FILE, []);
+}
+
+function computeContentStatus(it) {
+  if (it.contentStatus && ['ready', 'queued', 'used', 'archived'].includes(it.contentStatus)) {
+    return it.contentStatus;
+  }
+  const hasVid = Boolean(it.outputPath && fs.existsSync(it.outputPath));
+  if (hasVid) return 'ready';
+  return 'no_video';
+}
+
+async function enrichContentItem(it, batchId, batchDate) {
+  const hasOut = Boolean(it.outputPath && fs.existsSync(it.outputPath));
+  const hasSrc = Boolean(it.sourceVideoPath && fs.existsSync(it.sourceVideoPath));
+  let fileSize = 0;
+  let width = 0;
+  let height = 0;
+  let duration = 0;
+  if (hasOut) {
+    try {
+      const stat = fs.statSync(it.outputPath);
+      fileSize = stat.size;
+      const key = `${it.outputPath}|${stat.mtimeMs}`;
+      if (mediaMetaCache.has(key)) {
+        ({ width, height, duration } = mediaMetaCache.get(key));
+      } else {
+        const pr = await probeVideo(it.outputPath).catch(() => null);
+        if (pr) {
+          width = pr.width || 0;
+          height = pr.height || 0;
+          duration = pr.duration || 0;
+          mediaMetaCache.set(key, { width, height, duration });
+        }
+      }
+    } catch {}
+  }
+  const cStatus = hasOut ? computeContentStatus(it) : (it.contentStatus === 'archived' ? 'archived' : 'no_video');
+  return {
+    ...it,
+    batchId: it.batchId || batchId || 'manual',
+    batchDate: it.finishedAt || it.createdAt || batchDate || '',
+    title: it.title || (hasOut ? path.basename(it.outputPath, path.extname(it.outputPath)) : (it.reelId || it.presetName || 'Content mới')),
+    project: it.project || '',
+    contentStatus: cStatus,
+    hasVideo: hasOut,
+    hasSourceVideo: hasSrc,
+    fileSize,
+    width,
+    height,
+    duration,
+    thumbUrl: hasOut ? `/api/video-thumb?path=${encodeURIComponent(it.outputPath)}` : '',
+  };
+}
+
+async function buildAllContents() {
+  const jobs = loadJobs();
+  const manual = loadManualContents();
+  const raw = [];
+  for (const m of manual) {
+    raw.push(enrichContentItem(m, 'Thủ công', m.createdAt));
+  }
+  for (const j of jobs) {
+    for (const it of (j.items || [])) {
+      raw.push(enrichContentItem(it, j.id, j.createdAt));
+    }
+  }
+  return Promise.all(raw);
+}
+
+function findAndUpdateItem(itemId, updater) {
+  const manual = loadManualContents();
+  const mi = manual.findIndex((x) => x.itemId === itemId);
+  if (mi >= 0) {
+    const res = updater(manual[mi], manual, mi);
+    saveJson(MANUAL_FILE, manual);
+    return { source: 'manual', result: res };
+  }
+  const jobs = loadJobs();
+  for (const j of jobs) {
+    const ji = (j.items || []).findIndex((x) => x.itemId === itemId);
+    if (ji >= 0) {
+      const res = updater(j.items[ji], j.items, ji);
+      saveJobs(jobs);
+      broadcast('job', j);
+      return { source: 'job', job: j, result: res };
+    }
+  }
+  return null;
+}
+
+function loadIcons() {
+  const list = loadJson(ICONS_CATALOG, []);
+  return list.filter((x) => x && x.path && fs.existsSync(x.path));
+}
+
+function tryRemoveBg(inputPath, outputPath) {
+  return new Promise((resolve) => {
+    const child = spawn('rembg', ['i', inputPath, outputPath], { windowsHide: true });
+    let done = false;
+    child.on('error', () => {
+      if (done) return; done = true;
+      resolve({ ok: false, reason: 'missing' });
+    });
+    child.on('close', (code) => {
+      if (done) return; done = true;
+      if (code === 0 && fs.existsSync(outputPath)) resolve({ ok: true });
+      else resolve({ ok: false, reason: `exit_${code}` });
+    });
+  });
+}
+
+function sanitizeLayers(rawLayers) {
+  if (!Array.isArray(rawLayers)) return null;
+  const out = [];
+  for (const l of rawLayers.slice(0, 20)) {
+    if (!l || typeof l !== 'object') continue;
+    const id = String(l.id || `lyr_${crypto.randomBytes(3).toString('hex')}`).slice(0, 48);
+    if (l.type === 'text') {
+      out.push({
+        id,
+        type: 'text',
+        name: String(l.name || l.text || 'Text CTA').split(/\r?\n/)[0].trim().slice(0, 40) || 'Text CTA',
+        text: String(l.text ?? ''),
+        fontPath: String(l.fontPath || '').trim(),
+        size: Math.max(12, Math.min(160, Number(l.size ?? 46))),
+        color: String(l.color || '#FFFFFF'),
+        strokeColor: String(l.strokeColor || '#000000'),
+        strokeWidth: Math.max(0, Math.min(24, Number(l.strokeWidth ?? 3))),
+        bg: l.bg !== false,
+        bgColor: String(l.bgColor || '#000000'),
+        bgOpacity: Math.max(0, Math.min(100, Number(l.bgOpacity ?? 55))),
+        xPct: Math.max(0, Math.min(100, Number(l.xPct ?? 50))),
+        yPct: Math.max(0, Math.min(100, Number(l.yPct ?? 18))),
+        anim: ['none', 'typewriter', 'drop', 'bounce', 'wiggle', 'blink', 'pulse', 'slide'].includes(l.anim) ? l.anim : 'none',
+        animSpeed: Math.max(0.5, Math.min(10, Number(l.animSpeed ?? 5.0))),
+        start: l.start !== '' && l.start !== null && l.start !== undefined ? Math.max(0, Number(l.start)) : '',
+        end: l.end !== '' && l.end !== null && l.end !== undefined ? Math.max(0, Number(l.end)) : '',
+      });
+    } else if (l.type === 'image') {
+      out.push({
+        id,
+        type: 'image',
+        name: String(l.name || 'Ảnh phủ').trim().slice(0, 40) || 'Ảnh phủ',
+        sourceType: l.sourceType === 'video_frame' ? 'video_frame' : 'image',
+        path: String(l.path || '').trim(),
+        widthPct: Math.max(5, Math.min(100, Number(l.widthPct ?? 100))),
+        heightPct: Math.max(0, Math.min(100, Number(l.heightPct ?? 0))),
+        xPct: Math.max(0, Math.min(100, Number(l.xPct ?? 50))),
+        yPct: Math.max(0, Math.min(100, Number(l.yPct ?? 100))),
+        fit: ['cover', 'contain', 'stretch'].includes(l.fit) ? l.fit : 'cover',
+        opacity: Math.max(0, Math.min(100, Number(l.opacity ?? 100))),
+        blur: Math.max(0, Math.min(50, Number(l.blur ?? 0))),
+        radius: Math.max(0, Math.min(150, Number(l.radius ?? 0))),
+        start: l.start !== '' && l.start !== null && l.start !== undefined ? Math.max(0, Number(l.start)) : '',
+        end: l.end !== '' && l.end !== null && l.end !== undefined ? Math.max(0, Number(l.end)) : '',
+      });
+    }
+  }
+  return out;
+}
+
+function loadOutros() {
+  const list = loadJson(OUTROS_CATALOG, []);
+  return list.filter((o) => o && o.path && fs.existsSync(o.path));
+}
+
+function extractVideoThumb(videoPath, thumbPath) {
+  return new Promise((resolve) => {
+    const ff = resolveBinary('ffmpeg');
+    if (!ff) return resolve(false);
+    const child = spawn(ff, ['-y', '-ss', '0.5', '-i', videoPath, '-frames:v', '1', '-vf', 'scale=160:-1', '-q:v', '4', thumbPath], { windowsHide: true });
+    child.on('close', (code) => resolve(code === 0 && fs.existsSync(thumbPath)));
+    child.on('error', () => resolve(false));
+  });
+}
+
+function loadFonts() {
+  const items = [];
+  // 1. Built-in modern bold Google Fonts (OFL) — similar to CapCut's Lumdash / viral Reels fonts!
+  const studioLabels = {
+    'Kanit-BlackItalic.ttf': '★ Kanit Black Italic (Rất giống mẫu CapCut!)',
+    'RacingSansOne-Regular.ttf': '★ Racing Sans One (Nghiêng đậm tốc độ)',
+    'BarlowCondensed-BlackItalic.ttf': '★ Barlow Condensed Black Italic (Nghiêng mạnh)',
+    'ChakraPetch-BoldItalic.ttf': '★ Chakra Petch Bold Italic (Vuông hiện đại)',
+    'FasterOne-Regular.ttf': 'Faster One (Nét sọc tốc độ như Lumdash)',
+    'RussoOne-Regular.ttf': 'Russo One (Đậm khỏe, dễ đọc)',
+    'DelaGothicOne-Regular.ttf': 'Dela Gothic One (Rất đậm rộng)',
+    'RubikMonoOne-Regular.ttf': 'Rubik Mono One (Đậm vuông)',
+    'ArchivoBlack-Regular.ttf': 'Archivo Black (Đậm gọn, nổi bật)',
+    'Poppins-Black.ttf': 'Poppins Black (Tròn hiện đại)',
+    'Poppins-ExtraBold.ttf': 'Poppins ExtraBold (Đẹp, dễ đọc)',
+    'Montserrat-Black.ttf': 'Montserrat Black (Viral Reels)',
+    'BebasNeue-Regular.ttf': 'Bebas Neue (Cao gọn điện ảnh)',
+    'BricolageGrotesque-Bold.ttf': 'Bricolage Grotesque Bold',
+  };
+  if (fs.existsSync(FONTS_DIR)) {
+    for (const f of fs.readdirSync(FONTS_DIR).filter((x) => /\.(ttf|otf)$/i.test(x)).sort()) {
+      const full = path.join(FONTS_DIR, f);
+      const id = 'rsfont_' + safeFileName(path.basename(f, path.extname(f)));
+      items.push({
+        id,
+        label: studioLabels[f] || path.basename(f, path.extname(f)),
+        path: full,
+        url: `/api/font-file?path=${encodeURIComponent(full)}`,
+        custom: false,
+      });
+    }
+  }
+  // 2. User-uploaded custom fonts in assets/
+  if (fs.existsSync(ASSETS_DIR)) {
+    for (const f of fs.readdirSync(ASSETS_DIR).filter((x) => /\.(ttf|otf)$/i.test(x))) {
+      const full = path.join(ASSETS_DIR, f);
+      const id = 'rsfont_' + safeFileName(path.basename(f, path.extname(f)));
+      items.push({
+        id,
+        label: `Custom: ${path.basename(f, path.extname(f))}`,
+        path: full,
+        url: `/api/font-file?path=${encodeURIComponent(full)}`,
+        custom: true,
+      });
+    }
+  }
+  // 3. Curated Windows system fonts
+  const winFontsDir = 'C:\\Windows\\Fonts';
+  const curated = [
+    ['Impact (Windows)', 'impact.ttf'],
+    ['Arial Bold (Windows)', 'arialbd.ttf'],
+    ['Segoe UI Bold (Windows)', 'segoeuib.ttf'],
+    ['Tahoma Bold (Windows)', 'tahomabd.ttf'],
+    ['Verdana Bold (Windows)', 'verdanab.ttf'],
+    ['Trebuchet MS Bold (Windows)', 'trebucbd.ttf'],
+    ['Georgia Bold (Windows)', 'georgiab.ttf'],
+    ['Times New Roman Bold (Windows)', 'timesbd.ttf'],
+    ['Calibri Bold (Windows)', 'calibrib.ttf'],
+  ];
+  for (const [label, file] of curated) {
+    const full = path.join(winFontsDir, file);
+    if (fs.existsSync(full)) {
+      const id = 'rsfont_' + safeFileName(path.basename(file, path.extname(file)));
+      items.push({
+        id,
+        label,
+        path: full,
+        url: `/api/font-file?path=${encodeURIComponent(full)}`,
+        custom: false,
+      });
+    }
+  }
+  return items;
+}
+
+function loadLuts() {
+  const catalog = loadJson(path.join(LUTS_DIR, 'catalog.json'), []);
+  const byFile = new Map(catalog.map((c) => [c.file.toLowerCase(), c]));
+  const items = [];
+  if (fs.existsSync(LUTS_DIR)) {
+    for (const f of fs.readdirSync(LUTS_DIR).filter((x) => x.toLowerCase().endsWith('.cube')).sort()) {
+      const meta = byFile.get(f.toLowerCase()) || {};
+      items.push({
+        file: f,
+        path: path.join(LUTS_DIR, f),
+        title: meta.title || path.basename(f, '.cube'),
+        desc: meta.desc || 'LUT tùy chỉnh',
+        tag: meta.tag || 'Custom',
+      });
+    }
+  }
+  return items;
+}
+
+const sseClients = new Set();
+const logsBuffer = [];
+const MAX_LOGS = 500;
+const activeJobs = new Map(); // jobId -> { cancelled, children: Set<ChildProcess> }
+
+function loadJson(file, fallback) {
+  if (!fs.existsSync(file)) return fallback;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+function saveJson(file, data) {
+  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function loadSettings() {
+  return {
+    defaultOutputDir: OUTPUTS_DIR,
+    concurrency: 2,
+    useGpuEncode: false,
+    defaultSubModel: 'small.en',
+    cookiesPath: '',
+    fbPosterFormat: true,
+    updateUrl: DEFAULT_UPDATE_URL,
+    cmsConfig: {
+      type: 'ttc_studio',
+      portalUrl: '',
+      domain: '',
+      email: '',
+      siteId: '',
+      postMode: '1_chap',
+      publishStatus: 'PUBLISHED',
+      hasPassword: false,
+    },
+    ...loadJson(SETTINGS_FILE, {}),
+  };
+}
+
+function sanitizeSettingsForClient(s) {
+  const copy = { ...s };
+  if (copy.cmsConfig) {
+    const c = { ...copy.cmsConfig };
+    c.hasPassword = Boolean(c.password || c.hasPassword);
+    delete c.password;
+    copy.cmsConfig = c;
+  }
+  return copy;
+}
+
+function loadPresets() {
+  return loadJson(PRESETS_FILE, []);
+}
+
+function loadJobs() {
+  return loadJson(JOBS_FILE, []);
+}
+
+function saveJobs(jobs) {
+  // Keep latest 50 jobs
+  saveJson(JOBS_FILE, jobs.slice(0, 50));
+}
+
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(payload); } catch { sseClients.delete(res); }
+  }
+}
+
+function pushLog(text, level = 'info', tag = 'STUDIO') {
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const entry = {
+      ts: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
+      tag,
+      text: line.trim(),
+      level,
+    };
+    logsBuffer.push(entry);
+    if (logsBuffer.length > MAX_LOGS) logsBuffer.shift();
+    broadcast('log', entry);
+  }
+}
+
+function safeFileName(s) {
+  return String(s || 'item').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'item';
+}
+
+const FOCUS_ONLY_PS = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class WinFocus3 {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+  public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+  public const uint SWP_NOMOVE = 0x0002;
+  public const uint SWP_NOSIZE = 0x0001;
+  public const uint SWP_SHOWWINDOW = 0x0040;
+  public static List<IntPtr> FindByPidOrProc(uint targetPid, string procRegex) {
+    var list = new List<IntPtr>();
+    var re = new System.Text.RegularExpressions.Regex(procRegex, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(256);
+      if (GetWindowText(h, sb, 256) <= 0) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (targetPid > 0 && pid == targetPid) { list.Add(h); return true; }
+      if (targetPid == 0) {
+        try {
+          var p = System.Diagnostics.Process.GetProcessById((int)pid);
+          if (re.IsMatch(p.ProcessName)) list.Add(h);
+        } catch {}
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
+  public static void ForceTop(IntPtr h) {
+    IntPtr fg = GetForegroundWindow();
+    uint fgPid, tgtPid;
+    uint fgTid = GetWindowThreadProcessId(fg, out fgPid);
+    uint curTid = GetCurrentThreadId();
+    uint tgtTid = GetWindowThreadProcessId(h, out tgtPid);
+    AttachThreadInput(curTid, fgTid, true);
+    AttachThreadInput(curTid, tgtTid, true);
+    ShowWindow(h, 9);
+    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetForegroundWindow(h);
+    AttachThreadInput(curTid, tgtTid, false);
+    AttachThreadInput(curTid, fgTid, false);
+  }
+}
+"@
+$targetPid = [uint32]($env:RS_TARGET_PID)
+$hint = $env:RS_PROC_HINT
+$excludeSet = @{}
+if ($env:RS_EXCLUDE) {
+  foreach ($s in ($env:RS_EXCLUDE -split ',')) {
+    if ($s) { $excludeSet[$s] = $true }
+  }
+}
+$target = [IntPtr]::Zero
+for ($i = 0; $i -lt 40; $i++) {
+  Start-Sleep -Milliseconds 150
+  $hits = [WinFocus3]::FindByPidOrProc($targetPid, $hint)
+  if ($hits.Count -eq 0 -and $targetPid -gt 0) {
+    # Fallback: Chrome may hand off to existing browser-profile process
+    $hits = [WinFocus3]::FindByPidOrProc(0, $hint) | Where-Object { -not $excludeSet.ContainsKey($_.ToString()) }
+  }
+  if ($hits.Count -gt 0) { $target = $hits[0]; break }
+}
+if ($target -ne [IntPtr]::Zero) {
+  [WinFocus3]::ForceTop($target)
+  Start-Sleep -Milliseconds 300
+  [WinFocus3]::ForceTop($target)
+}
+`;
+
+function focusWindowAsync(targetPid, procHint, excludeHwnds = '') {
+  const b64 = Buffer.from(FOCUS_ONLY_PS, 'utf16le').toString('base64');
+  spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', b64], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      RS_TARGET_PID: String(targetPid || 0),
+      RS_PROC_HINT: String(procHint || ''),
+      RS_EXCLUDE: String(excludeHwnds || ''),
+    },
+  }).unref();
+}
+
+function openFolderOnTop(targetPath) {
+  const child = spawn('explorer.exe', [targetPath], { detached: true, stdio: 'ignore' });
+  child.unref();
+  focusWindowAsync(0, 'explorer', '');
+}
+
+function killProc(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  if (process.platform === 'win32' && proc.pid) {
+    spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    proc.kill('SIGTERM');
+  }
+}
+
+async function runPipelineJob(jobId) {
+  const jobs = loadJobs();
+  const job = jobs.find((j) => j.id === jobId);
+  if (!job) return;
+
+  const ctrl = { cancelled: false, children: new Set() };
+  activeJobs.set(jobId, ctrl);
+  const settings = loadSettings();
+  const allPresets = loadPresets();
+  const selectedPresets = job.presetIds
+    .map((pid) => allPresets.find((p) => p.id === pid))
+    .filter(Boolean);
+
+  const persistJob = () => {
+    const idx = jobs.findIndex((j) => j.id === jobId);
+    if (idx >= 0) jobs[idx] = job;
+    saveJobs(jobs);
+    broadcast('job', job);
+  };
+
+  job.status = 'running';
+  job.startedAt = new Date().toISOString();
+  persistJob();
+
+  const jobOutDir = path.join(job.outputDir || settings.defaultOutputDir || OUTPUTS_DIR, jobId);
+  fs.mkdirSync(jobOutDir, { recursive: true });
+  job.jobOutDir = jobOutDir;
+
+  // Step 1/3: Download ALL unique Reels first (with caption + source URL extraction)
+  const reelCache = new Map();
+  pushLog(`📥 [Bước 1/3] Bắt đầu tải ${job.reels.length} video từ link...`, 'info', jobId);
+  for (let i = 0; i < job.reels.length; i++) {
+    if (ctrl.cancelled) break;
+    const reel = job.reels[i];
+    reel.status = 'downloading';
+    persistJob();
+    try {
+      const dl = await downloadReel({
+        url: reel.url,
+        outDir: path.join(DOWNLOADS_DIR, jobId),
+        cookiesPath: settings.cookiesPath || '',
+        onLog: (m) => pushLog(m, 'info', `REEL#${i + 1}`),
+      });
+      reel.status = 'downloaded';
+      reel.meta = dl;
+      reel.sourceUrl = (dl.sourceUrls && dl.sourceUrls[0]) || '';
+      reelCache.set(reel.url, dl);
+
+      // Fill downloaded video & caption metadata into all corresponding output items
+      for (const item of job.items) {
+        if (item.reelUrl === reel.url) {
+          item.reelId = dl.id;
+          item.rawCaption = dl.rawCaption;
+          item.cleanCaption = dl.cleanCaption;
+          item.sourceUrls = dl.sourceUrls;
+          item.sourceVideoPath = dl.videoPath;
+          if (job.targetProject) item.project = job.targetProject;
+          item.status = 'queued_render';
+        }
+      }
+      persistJob();
+    } catch (err) {
+      reel.status = 'error';
+      reel.error = err?.message || String(err);
+      pushLog(`❌ Lỗi tải ${reel.url}: ${reel.error}`, 'error', `REEL#${i + 1}`);
+      for (const item of job.items) {
+        if (item.reelUrl === reel.url) {
+          item.status = 'error';
+          item.error = reel.error;
+        }
+      }
+      persistJob();
+    }
+  }
+  const downloadedCount = job.reels.filter((r) => r.status === 'downloaded').length;
+  pushLog(`✅ [Bước 1/3] Hoàn tất tải video: ${downloadedCount}/${job.reels.length} thành công.`, 'info', jobId);
+
+  // Step 2/3: Scrape stories/articles (and optional headless TTC publish) for all downloaded Reels
+  if (!ctrl.cancelled && downloadedCount > 0) {
+    if (job.autoScrape !== false || job.autoPublishTtc) {
+      pushLog(`📰 [Bước 2/3] Bắt đầu cào báo${job.autoPublishTtc ? ' & đăng TTC ẩn' : ''} cho ${downloadedCount} video...`, 'info', jobId);
+    }
+    for (let i = 0; i < job.reels.length; i++) {
+      if (ctrl.cancelled) break;
+      const reel = job.reels[i];
+      if (reel.status !== 'downloaded') continue;
+      const dl = reelCache.get(reel.url) || reel.meta || {};
+      let primarySrc = unwrapRedirectUrl(reel.sourceUrl || (dl.sourceUrls && dl.sourceUrls[0]) || '');
+      if (primarySrc) reel.sourceUrl = primarySrc;
+
+      // If caption had no story/article link, automatically inspect Page owner's comments (hidden/headless)
+      if (!primarySrc && job.autoCommentLink !== false && /facebook\.com/i.test(reel.url)) {
+        if (getFbStatus().hasProfile) {
+          reel.scrapeStatus = 'scraping';
+          reel.scrapeError = 'Đang quét link dưới bình luận chủ Page...';
+          persistJob();
+          try {
+            const cmt = await extractLinkFromReelComments({
+              reelUrl: reel.url,
+              pageAuthor: dl.uploader || reel.meta?.uploader || '',
+              headless: true,
+              onLog: (m) => pushLog(m, 'info', `CMT#${i + 1}`),
+            });
+            if (cmt.ok && cmt.sourceUrl) {
+              primarySrc = cmt.sourceUrl;
+              reel.sourceUrl = primarySrc;
+              reel.sourceOrigin = cmt.authorMatched ? 'comment_author' : 'comment';
+              reel.scrapeError = '';
+              for (const item of job.items) {
+                if (item.reelUrl === reel.url) {
+                  item.sourceUrls = [primarySrc];
+                  item.sourceOrigin = reel.sourceOrigin;
+                }
+              }
+            }
+          } catch (cmtErr) {
+            pushLog(`⚠️ Quét bình luận #${i + 1} lỗi: ${cmtErr?.message || cmtErr}`, 'warn', `CMT#${i + 1}`);
+            reel.scrapeError = cmtErr?.message || String(cmtErr);
+          }
+        } else {
+          reel.scrapeError = 'Caption không có link — vào Cài đặt đăng nhập Facebook 1 lần để tự lấy link dưới bình luận chủ Page.';
+        }
+      }
+      reel.sourceUrl = primarySrc;
+
+      if (job.autoScrape !== false) {
+        if (!primarySrc) {
+          reel.scrapeStatus = 'needs_manual';
+          if (!reel.scrapeError) {
+            reel.scrapeError = 'Chưa tìm thấy link truyện/báo ở caption lẫn bình luận — hãy dán link thủ công.';
+          }
+        } else if (job.pauseForReview) {
+          reel.scrapeStatus = 'await_review';
+          reel.scrapeError = '';
+        } else {
+          reel.scrapeStatus = 'scraping';
+          persistJob();
+          try {
+            const sc = await scrapeStoryUrl({
+              url: primarySrc,
+              maxChapters: Number(job.maxChapters || 0),
+              outDir: path.join(jobOutDir, 'scraped'),
+              slug: dl.id || `reel_${i + 1}`,
+              onLog: (m) => pushLog(m, 'info', `CÀO#${i + 1}`),
+            });
+            reel.scrapeStatus = 'done';
+            reel.scraped = {
+              title: sc.title,
+              chapterCount: sc.chapterCount,
+              totalChars: sc.totalChars,
+              preview: sc.preview,
+              jsonPath: sc.jsonPath,
+              txtPath: sc.txtPath,
+            };
+            reel.scrapeError = '';
+          } catch (scErr) {
+            reel.scrapeStatus = 'needs_manual';
+            reel.scrapeError = scErr?.message || String(scErr);
+            pushLog(`⚠️ Cào link #${i + 1} cần nhập tay: ${reel.scrapeError}`, 'warn', `CÀO#${i + 1}`);
+          }
+        }
+      } else {
+        reel.scrapeStatus = 'skipped';
+      }
+
+      // Sync scraped metadata into matching output items
+      if (reel.scraped) {
+        for (const item of job.items) {
+          if (item.reelUrl === reel.url) {
+            item.scrapedTitle = reel.scraped.title;
+            item.chapterCount = reel.scraped.chapterCount;
+            item.scrapedJsonPath = reel.scraped.jsonPath;
+            item.scrapedTxtPath = reel.scraped.txtPath;
+          }
+        }
+      }
+      persistJob();
+
+      // Optional auto-publish straight to TTC Studio (queued FIFO + headless) & grab exact Chapter 1 link!
+      if (!ctrl.cancelled && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
+        const qInfo = getTtcQueueStatus();
+        reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
+        persistJob();
+        try {
+          const settingsNow = loadSettings();
+          const cms = settingsNow.cmsConfig || {};
+          const chUrls = await discoverChapterUrlsForTtc({
+            startUrl: primarySrc,
+            maxChapters: Number(job.maxChapters || 2) || 20,
+            onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
+          });
+          const pub = await publishToTtcStudio({
+            chapterUrls: chUrls,
+            storyTitle: reel.scraped?.title || '',
+            portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+            siteId: cms.siteId || '',
+            maxChapters: Number(job.maxChapters || 20) || 20,
+            headless: true,
+            onStart: () => {
+              reel.ttcStatus = 'publishing';
+              persistJob();
+            },
+            onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
+          });
+          reel.ttcStatus = 'done';
+          reel.chap1Url = pub.chap1Url || '';
+          reel.ttcError = '';
+          for (const item of job.items) {
+            if (item.reelUrl === reel.url && pub.chap1Url) {
+              item.chapUrl = pub.chap1Url;
+            }
+          }
+          pushLog(`🎉 TTC Studio xong #${i + 1} — Link Chap 1: ${pub.chap1Url || '(trống)'}`, 'success', `TTC#${i + 1}`);
+        } catch (ttcErr) {
+          reel.ttcStatus = 'error';
+          reel.ttcError = ttcErr?.message || String(ttcErr);
+          pushLog(`⚠️ TTC Studio #${i + 1} lỗi: ${reel.ttcError}`, 'warn', `TTC#${i + 1}`);
+        }
+        persistJob();
+      }
+    }
+    if (job.autoScrape !== false || job.autoPublishTtc) {
+      const scrapedDone = job.reels.filter((r) => r.scrapeStatus === 'done').length;
+      pushLog(`✅ [Bước 2/3] Hoàn tất cào báo (${scrapedDone}/${downloadedCount} thành công).`, 'info', jobId);
+    }
+  }
+
+  // Step 3/3: Render all queued items LAST with FFmpeg concurrency pool
+  const renderQueue = ctrl.cancelled ? [] : job.items.filter((it) => it.status === 'queued_render');
+  const concurrency = Math.max(1, Math.min(8, Number(job.concurrency || settings.concurrency || 2)));
+  if (!ctrl.cancelled && renderQueue.length > 0) {
+    pushLog(`🎬 [Bước 3/3] Bắt đầu render ${renderQueue.length} video với ${concurrency} luồng song song...`, 'info', jobId);
+  }
+  const subCache = new Map(); // cache Whisper transcript per (sourceVideoPath|lang|speed)
+
+  const worker = async () => {
+    while (renderQueue.length > 0 && !ctrl.cancelled) {
+      const item = renderQueue.shift();
+      const preset = selectedPresets.find((p) => p.id === item.presetId);
+      if (!preset) {
+        item.status = 'error';
+        item.error = 'Không tìm thấy Preset.';
+        persistJob();
+        continue;
+      }
+
+      item.status = 'rendering';
+      item.progress = 1;
+      persistJob();
+
+      const outName = `${safeFileName(item.reelId || 'reel')}_${safeFileName(preset.name)}.mp4`;
+      const outPath = path.join(jobOutDir, outName);
+
+      try {
+        let precomputedWords = null;
+        if (preset.subEnabled) {
+          const cacheKey = `${item.sourceVideoPath}|${preset.subModel || 'small.en'}|${preset.subLang || 'auto'}|${preset.speed || 1}`;
+          if (subCache.has(cacheKey)) {
+            precomputedWords = subCache.get(cacheKey);
+          } else {
+            pushLog(`🎙 Đang tạo phụ đề tự động bằng Whisper offline (${preset.subModel || 'small.en'})...`, 'info', jobId);
+            const tr = await transcribeVideo({
+              videoPath: item.sourceVideoPath,
+              language: preset.subLang || 'auto',
+              modelId: preset.subModel || 'small.en',
+              speed: preset.speed || 1,
+              onLog: (m) => pushLog(m, 'info', jobId),
+            });
+            precomputedWords = tr.words;
+            subCache.set(cacheKey, precomputedWords);
+          }
+        }
+        pushLog(`🎬 Đang render: ${outName}`, 'info', jobId);
+        let lastBroadcast = 0;
+        await renderWithPreset({
+          inputPath: item.sourceVideoPath,
+          outputPath: outPath,
+          preset,
+          precomputedWords,
+          onLog: (m) => pushLog(m, 'info', jobId),
+          onChild: (child) => ctrl.children.add(child),
+          onProgress: (pct) => {
+            item.progress = pct;
+            if (Date.now() - lastBroadcast > 700 || pct === 100) {
+              lastBroadcast = Date.now();
+              broadcast('job', job);
+            }
+          },
+        });
+        item.status = 'done';
+        item.progress = 100;
+        item.outputPath = outPath;
+        item.finishedAt = new Date().toISOString();
+        pushLog(`✅ Hoàn tất: ${outName}`, 'success', jobId);
+      } catch (err) {
+        if (ctrl.cancelled) {
+          item.status = 'cancelled';
+          item.error = 'Đã hủy bởi người dùng.';
+        } else {
+          item.status = 'error';
+          item.error = err?.message || String(err);
+          pushLog(`❌ Lỗi render ${outName}: ${item.error}`, 'error', jobId);
+        }
+      }
+      persistJob();
+    }
+  };
+
+  if (!ctrl.cancelled && renderQueue.length > 0) {
+    await Promise.all(Array.from({ length: Math.min(concurrency, renderQueue.length) }, () => worker()));
+  }
+
+  // Auto-export Excel + CSV into job folder when finished
+  const doneItems = job.items.filter((it) => it.status === 'done');
+  if (doneItems.length > 0) {
+    try {
+      const xlsxPath = path.join(jobOutDir, `${jobId}.xlsx`);
+      const csvPath = path.join(jobOutDir, `${jobId}.csv`);
+      await exportExcel({ items: doneItems, outputPath: xlsxPath, fbPosterFormat: settings.fbPosterFormat });
+      exportCsv({ items: doneItems, outputPath: csvPath, fbPosterFormat: settings.fbPosterFormat });
+      job.xlsxPath = xlsxPath;
+      job.csvPath = csvPath;
+      pushLog(`📊 Đã tự xuất Excel & CSV tại: ${jobOutDir}`, 'success', jobId);
+    } catch (err) {
+      pushLog(`⚠️ Lỗi tự xuất file: ${err?.message || err}`, 'warn', jobId);
+    }
+  }
+
+  const errCount = job.items.filter((it) => it.status === 'error').length;
+  job.status = ctrl.cancelled ? 'cancelled' : (doneItems.length > 0 ? (errCount > 0 ? 'partial' : 'done') : 'error');
+  job.finishedAt = new Date().toISOString();
+  persistJob();
+  activeJobs.delete(jobId);
+  pushLog(`🏁 Job ${jobId} kết thúc (${doneItems.length}/${job.items.length} thành công, ${errCount} lỗi).`, 'info', jobId);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (c) => {
+      body += c.toString('utf8');
+      if (body.length > 4 * 1024 * 1024) reject(new Error('Body quá lớn'));
+    });
+    req.on('end', () => {
+      if (!body.trim()) return resolve({});
+      try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
+function pickDialogWin(mode, filterDesc = 'All Files|*.*', initialDir = '') {
+  const safeInit = String(initialDir || '').replace(/'/g, "''");
+  const psScript = mode === 'folder'
+    ? `
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = 'None'
+$owner.Width = 1
+$owner.Height = 1
+$owner.Opacity = 0
+$owner.Show()
+$owner.Activate()
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Title = 'Chon thu muc luu video'
+$d.ValidateNames = $false
+$d.CheckFileExists = $false
+$d.CheckPathExists = $true
+$d.FileName = 'Chon_thu_muc_nay'
+$d.Filter = 'Thu muc|*.*'
+$initDir = '${safeInit}'
+if ($initDir -and (Test-Path $initDir)) { $d.InitialDirectory = $initDir }
+if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+  $sel = [System.IO.Path]::GetDirectoryName($d.FileName)
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  Write-Output $sel
+}
+$owner.Close()
+$owner.Dispose()`
+    : `
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = 'None'
+$owner.Width = 1
+$owner.Height = 1
+$owner.Opacity = 0
+$owner.Show()
+$owner.Activate()
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Filter = '${filterDesc.replace(/'/g, "''")}'
+$d.Title = 'Chon file'
+if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  Write-Output $d.FileName
+}
+$owner.Close()
+$owner.Dispose()`;
+  return new Promise((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript]);
+    let out = '';
+    child.stdout.on('data', (c) => { out += c.toString('utf8'); });
+    child.on('close', () => resolve(out.trim()));
+    child.on('error', () => resolve(''));
+  });
+}
+
+function isAllowedMediaPath(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  const resolved = path.resolve(filePath).toLowerCase();
+  const ext = path.extname(resolved);
+  if (!['.mp4', '.mov', '.mkv', '.webm', '.xlsx', '.csv', '.png', '.jpg'].includes(ext)) return false;
+  const settings = loadSettings();
+  const allowedRoots = [
+    path.resolve(__dirname).toLowerCase(),
+    path.resolve(settings.defaultOutputDir || OUTPUTS_DIR).toLowerCase(),
+  ];
+  return allowedRoots.some((r) => resolved.startsWith(r));
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  const p = url.pathname;
+
+  try {
+    if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(fs.readFileSync(UI_FILE, 'utf8'));
+    }
+
+    if (req.method === 'GET' && p === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      sseClients.add(res);
+      res.write(`event: init\ndata: ${JSON.stringify({
+        presets: loadPresets(),
+        luts: loadLuts(),
+        fonts: loadFonts(),
+        icons: loadIcons(),
+        outros: loadOutros(),
+        jobs: loadJobs(),
+        settings: sanitizeSettingsForClient(loadSettings()),
+        logs: logsBuffer,
+        env: {
+          ffmpeg: resolveBinary('ffmpeg'),
+          ffprobe: resolveBinary('ffprobe'),
+          ytdlp: resolveBinary('yt-dlp'),
+          whisper: resolveWhisper().ready,
+          whisperModels: listWhisperModels(),
+          esrgan: resolveEsrgan(),
+        },
+      })}\n\n`);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
+
+    if (req.method === 'GET' && p === '/api/status') {
+      return sendJson(res, 200, {
+        ffmpeg: resolveBinary('ffmpeg'),
+        ffprobe: resolveBinary('ffprobe'),
+        ytdlp: resolveBinary('yt-dlp'),
+        whisper: resolveWhisper().ready,
+        whisperModels: listWhisperModels(),
+        esrgan: resolveEsrgan(),
+        settings: sanitizeSettingsForClient(loadSettings()),
+      });
+    }
+
+    // Settings
+    if (req.method === 'GET' && p === '/api/settings') return sendJson(res, 200, sanitizeSettingsForClient(loadSettings()));
+    if (req.method === 'POST' && p === '/api/settings') {
+      const body = await readJsonBody(req);
+      const cur = loadSettings();
+      const next = { ...cur, ...body };
+      next.concurrency = Math.max(1, Math.min(8, Number(next.concurrency || 2)));
+      next.useGpuEncode = Boolean(next.useGpuEncode);
+      next.defaultSubModel = ['small.en', 'base.en', 'base'].includes(next.defaultSubModel) ? next.defaultSubModel : 'small.en';
+      next.defaultOutputDir = String(next.defaultOutputDir || '').trim() || OUTPUTS_DIR;
+      if (body.cmsConfig && typeof body.cmsConfig === 'object') {
+        const mergedCms = { ...(cur.cmsConfig || {}), ...body.cmsConfig };
+        if (body.cmsConfig.password === '') delete mergedCms.password;
+        mergedCms.hasPassword = Boolean(mergedCms.password);
+        next.cmsConfig = mergedCms;
+      }
+      try { fs.mkdirSync(next.defaultOutputDir, { recursive: true }); } catch (e) {
+        return sendJson(res, 400, { error: `Không tạo/mở được thư mục lưu: ${e?.message || e}` });
+      }
+      saveJson(SETTINGS_FILE, next);
+      return sendJson(res, 200, { ...sanitizeSettingsForClient(next), fallbackOutputDir: OUTPUTS_DIR });
+    }
+
+    // Real system hardware, disk & cache info for Settings dashboard
+    if (req.method === 'GET' && p === '/api/system-info') {
+      const refresh = url.searchParams.get('refresh') === '1';
+      const hw = (!cachedHw || refresh) ? await probeHardwareAsync() : cachedHw;
+      const settings = loadSettings();
+      const outDir = settings.defaultOutputDir || OUTPUTS_DIR;
+      const disk = getDiskInfo(outDir);
+      const videosSizeBytes = getDirSizeBytes(outDir);
+      const cacheSizeBytes = getDirSizeBytes(PREVIEWS_DIR);
+      const isDefaultDir = path.resolve(outDir).toLowerCase() === path.resolve(OUTPUTS_DIR).toLowerCase();
+      return sendJson(res, 200, {
+        ...hw,
+        disk,
+        videosSizeBytes,
+        cacheSizeBytes,
+        outDir,
+        defaultOutputsDir: OUTPUTS_DIR,
+        isDefaultDir,
+        version: loadLocalVersion().version,
+        updateUrl: getUpdateBaseUrl(),
+        ffmpegReady: Boolean(resolveBinary('ffmpeg')),
+        whisperReady: resolveWhisper().ready,
+        esrganReady: resolveEsrgan().ready,
+        ttcReady: getTtcStatus().hasProfile,
+        fbReady: getFbStatus().hasProfile,
+      });
+    }
+
+    // GitHub Auto-Update (code files only — never touches profiles/settings/jobs/outputs)
+    if (req.method === 'GET' && p === '/api/check-update') {
+      const local = loadLocalVersion();
+      const { baseUrl, remote } = await fetchRemoteVersion();
+      const hasUpdate = compareVersions(remote.version, local.version) > 0;
+      return sendJson(res, 200, {
+        currentVersion: local.version,
+        latestVersion: remote.version,
+        note: remote.note || '',
+        files: (Array.isArray(remote.files) ? remote.files : ALLOWED_UPDATE_FILES).filter((f) => ALLOWED_UPDATE_FILES.includes(f)),
+        hasUpdate,
+        updateUrl: baseUrl,
+      });
+    }
+
+    if (req.method === 'POST' && p === '/api/apply-update') {
+      if (activeJobs.size > 0) {
+        return sendJson(res, 409, { error: 'Đang có job Auto Pipeline chạy — hãy chờ xong hoặc Hủy Job trước khi cập nhật.' });
+      }
+      const ttcQ = getTtcQueueStatus();
+      const fbQ = getFbStatus().queue;
+      if (ttcQ.active || ttcQ.total > 0 || fbQ.active || fbQ.total > 0) {
+        return sendJson(res, 409, { error: 'Đang có tác vụ TTC Studio / quét bình luận FB chạy — hãy chờ xong rồi mới cập nhật.' });
+      }
+      const posterRunning = listPosterAccounts().some((a) => a.running);
+      if (posterRunning) {
+        return sendJson(res, 409, { error: 'Đang có nick VIA chạy đăng FB — hãy bấm "Dừng tất cả" trước khi cập nhật.' });
+      }
+
+      const local = loadLocalVersion();
+      const { baseUrl, remote } = await fetchRemoteVersion();
+      const filesToUpdate = (Array.isArray(remote.files) ? remote.files : ALLOWED_UPDATE_FILES)
+        .filter((f) => ALLOWED_UPDATE_FILES.includes(f));
+      if (filesToUpdate.length === 0) {
+        return sendJson(res, 400, { error: 'Không có file hợp lệ để cập nhật.' });
+      }
+
+      const tmpDir = path.join(__dirname, 'backup', `.tmp_${Date.now()}`);
+      fs.mkdirSync(tmpDir, { recursive: true });
+      try {
+        for (const rel of filesToUpdate) {
+          const urlFile = `${baseUrl}/${rel}?t=${Date.now()}`;
+          const resFile = await fetch(urlFile, { cache: 'no-store' });
+          if (!resFile.ok) throw new Error(`Không tải được "${rel}" (HTTP ${resFile.status}).`);
+          const content = await resFile.text();
+          if (content.length < 100) throw new Error(`File "${rel}" tải về quá ngắn / lỗi.`);
+          const tmpPath = path.join(tmpDir, rel);
+          fs.mkdirSync(path.dirname(tmpPath), { recursive: true });
+          fs.writeFileSync(tmpPath, content, 'utf8');
+          if (rel.endsWith('.mjs')) {
+            await checkJsSyntax(tmpPath);
+          }
+        }
+
+        // Backup existing live files before overwriting
+        const backupDir = path.join(__dirname, 'backup', `v${local.version}_${Date.now()}`);
+        fs.mkdirSync(backupDir, { recursive: true });
+        for (const rel of [...filesToUpdate, 'version.json']) {
+          const oldPath = rel === 'version.json' ? VERSION_FILE : resolveUpdateTarget(rel);
+          if (fs.existsSync(oldPath)) {
+            const bakPath = path.join(backupDir, rel);
+            fs.mkdirSync(path.dirname(bakPath), { recursive: true });
+            fs.copyFileSync(oldPath, bakPath);
+          }
+        }
+
+        // Apply verified files
+        const updatedFiles = [];
+        for (const rel of filesToUpdate) {
+          const tmpPath = path.join(tmpDir, rel);
+          const dstPath = resolveUpdateTarget(rel);
+          // Skip companion fb-reel-poster file if folder isn't present on this machine
+          if (rel === 'fb-reel-poster/post_reels.mjs' && !fs.existsSync(path.dirname(dstPath))) {
+            continue;
+          }
+          fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+          fs.copyFileSync(tmpPath, dstPath);
+          updatedFiles.push(rel);
+        }
+
+        fs.writeFileSync(VERSION_FILE, JSON.stringify({
+          version: remote.version,
+          note: remote.note || '',
+          files: updatedFiles,
+        }, null, 2), 'utf8');
+
+        pushLog(`✅ Đã cập nhật Reel Studio từ v${local.version} lên v${remote.version} (${updatedFiles.length} file). Hãy đóng và mở lại Reel Studio!`, 'success', 'UPDATE');
+        return sendJson(res, 200, {
+          ok: true,
+          fromVersion: local.version,
+          toVersion: remote.version,
+          note: remote.note || '',
+          updatedCount: updatedFiles.length,
+          backupDir,
+          restartRequired: true,
+        });
+      } finally {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/clear-cache') {
+      const before = getDirSizeBytes(PREVIEWS_DIR);
+      if (fs.existsSync(PREVIEWS_DIR)) {
+        for (const e of fs.readdirSync(PREVIEWS_DIR)) {
+          const full = path.join(PREVIEWS_DIR, e);
+          try { fs.rmSync(full, { recursive: true, force: true }); } catch {}
+        }
+      }
+      fs.mkdirSync(THUMBS_DIR, { recursive: true });
+      const after = getDirSizeBytes(PREVIEWS_DIR);
+      return sendJson(res, 200, { ok: true, freedBytes: Math.max(0, before - after) });
+    }
+
+    // LUTs, Fonts, Icons & Outros catalogs
+    if (req.method === 'GET' && p === '/api/luts') return sendJson(res, 200, loadLuts());
+    if (req.method === 'GET' && p === '/api/fonts') return sendJson(res, 200, loadFonts());
+    if (req.method === 'GET' && p === '/api/icons') return sendJson(res, 200, loadIcons());
+    if (req.method === 'GET' && p === '/api/outros') return sendJson(res, 200, loadOutros());
+
+    if (req.method === 'POST' && p === '/api/icons') {
+      const rawName = String(url.searchParams.get('name') || 'icon.png');
+      const label = String(url.searchParams.get('label') || '').trim() || path.basename(rawName, path.extname(rawName));
+      const wantRembg = url.searchParams.get('removeBg') === '1';
+      const ext = path.extname(rawName).toLowerCase();
+      if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+        return sendJson(res, 400, { error: 'Chỉ hỗ trợ ảnh .png, .jpg, .jpeg, .webp' });
+      }
+      const id = `icon_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const rawPath = path.join(ICONS_DIR, `${id}${ext}`);
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(rawPath);
+        req.pipe(ws);
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+      });
+      let finalPath = rawPath;
+      let rembgWarning = '';
+      if (wantRembg) {
+        const outPng = path.join(ICONS_DIR, `${id}_nobg.png`);
+        const rb = await tryRemoveBg(rawPath, outPng);
+        if (rb.ok) {
+          finalPath = outPng;
+          try { fs.unlinkSync(rawPath); } catch {}
+        } else {
+          rembgWarning = 'Máy chưa cài AI rembg offline (Python) — đã lưu ảnh gốc vào kho.';
+        }
+      }
+      const entry = {
+        id,
+        name: label,
+        path: finalPath,
+        url: `/api/thumb?path=${encodeURIComponent(finalPath)}`,
+        createdAt: new Date().toISOString(),
+      };
+      const list = loadIcons();
+      list.unshift(entry);
+      saveJson(ICONS_CATALOG, list);
+      broadcast('icons', list);
+      return sendJson(res, 200, { ...entry, rembgWarning });
+    }
+
+    const delIcon = p.match(/^\/api\/icons\/([^/]+)$/);
+    if (req.method === 'DELETE' && delIcon) {
+      const id = decodeURIComponent(delIcon[1]);
+      const list = loadIcons();
+      const hit = list.find((o) => o.id === id);
+      if (hit && hit.path && fs.existsSync(hit.path)) {
+        try { fs.unlinkSync(hit.path); } catch {}
+      }
+      const next = list.filter((o) => o.id !== id);
+      saveJson(ICONS_CATALOG, next);
+      broadcast('icons', next);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && p === '/api/outros') {
+      const rawName = String(url.searchParams.get('name') || 'outro.mp4');
+      const label = String(url.searchParams.get('label') || '').trim() || path.basename(rawName, path.extname(rawName));
+      const ext = path.extname(rawName).toLowerCase();
+      if (!['.mp4', '.mov', '.mkv', '.webm'].includes(ext)) {
+        return sendJson(res, 400, { error: 'Chỉ hỗ trợ video .mp4, .mov, .mkv, .webm' });
+      }
+      const id = `outro_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const destPath = path.join(OUTROS_DIR, `${id}${ext}`);
+      const thumbPath = path.join(OUTROS_DIR, `${id}.jpg`);
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(destPath);
+        req.pipe(ws);
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+      });
+      const meta = await probeVideo(destPath).catch(() => ({ duration: 0, width: 0, height: 0 }));
+      const hasThumb = await extractVideoThumb(destPath, thumbPath);
+      const entry = {
+        id,
+        name: label,
+        path: destPath,
+        thumbUrl: hasThumb ? `/api/thumb?path=${encodeURIComponent(thumbPath)}` : '',
+        videoUrl: `/api/file?path=${encodeURIComponent(destPath)}`,
+        duration: Number((meta.duration || 0).toFixed(1)),
+        width: meta.width || 0,
+        height: meta.height || 0,
+        createdAt: new Date().toISOString(),
+      };
+      const list = loadOutros();
+      list.unshift(entry);
+      saveJson(OUTROS_CATALOG, list);
+      broadcast('outros', list);
+      return sendJson(res, 200, entry);
+    }
+
+    const delOutro = p.match(/^\/api\/outros\/([^/]+)$/);
+    if (req.method === 'DELETE' && delOutro) {
+      const id = decodeURIComponent(delOutro[1]);
+      const list = loadOutros();
+      const hit = list.find((o) => o.id === id);
+      if (hit) {
+        if (fs.existsSync(hit.path)) { try { fs.unlinkSync(hit.path); } catch {} }
+        const tp = path.join(OUTROS_DIR, `${id}.jpg`);
+        if (fs.existsSync(tp)) { try { fs.unlinkSync(tp); } catch {} }
+      }
+      const next = list.filter((o) => o.id !== id);
+      saveJson(OUTROS_CATALOG, next);
+      broadcast('outros', next);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Presets CRUD
+    if (req.method === 'GET' && p === '/api/presets') return sendJson(res, 200, loadPresets());
+    if (req.method === 'POST' && p === '/api/presets') {
+      const body = await readJsonBody(req);
+      const list = loadPresets();
+      const id = body.id ? String(body.id).trim() : `preset-${crypto.randomBytes(3).toString('hex')}`;
+      const preset = {
+        id,
+        name: String(body.name || 'Preset mới').trim(),
+        zoomPercent: Math.max(100, Math.min(200, Number(body.zoomPercent ?? 110))),
+        speed: Math.max(0.5, Math.min(2.5, Number(body.speed ?? 1.1))),
+        flipH: Boolean(body.flipH),
+        kenBurns: ['none', 'zoom_in', 'zoom_out'].includes(body.kenBurns) ? body.kenBurns : 'none',
+        trimStart: Math.max(0, Number(body.trimStart ?? 0)),
+        trimEnd: Math.max(0, Number(body.trimEnd ?? 0)),
+        fadeInSec: Math.max(0, Number(body.fadeInSec ?? 0)),
+        fadeOutSec: Math.max(0, Number(body.fadeOutSec ?? 0)),
+        audioVolumePct: Math.max(0, Math.min(200, Number(body.audioVolumePct ?? 100))),
+        audioLoudnorm: body.audioLoudnorm !== undefined ? Boolean(body.audioLoudnorm) : true,
+        audioVoiceClarity: Boolean(body.audioVoiceClarity),
+        brightness: Number(body.brightness ?? 0),
+        contrast: Number(body.contrast ?? 1),
+        saturation: Number(body.saturation ?? 1),
+        gamma: Number(body.gamma ?? 1),
+        sharpness: Number(body.sharpness ?? 0),
+        lutPath: String(body.lutPath || '').trim(),
+        lutStrength: Math.max(0, Math.min(100, Number(body.lutStrength ?? 80))),
+        text: String(body.text ?? ''),
+        textSize: Math.max(12, Math.min(160, Number(body.textSize ?? 46))),
+        textColor: String(body.textColor || '#FFFFFF'),
+        textStrokeColor: String(body.textStrokeColor || '#000000'),
+        textStrokeWidth: Math.max(0, Math.min(24, Number(body.textStrokeWidth ?? 3))),
+        textBg: body.textBg !== false,
+        textBgColor: String(body.textBgColor || '#000000'),
+        textBgOpacity: Math.max(0, Math.min(100, Number(body.textBgOpacity ?? 55))),
+        textFontPath: String(body.textFontPath || '').trim(),
+        textAnim: ['none', 'typewriter', 'drop', 'bounce', 'wiggle', 'blink', 'pulse', 'slide'].includes(body.textAnim) ? body.textAnim : 'none',
+        textAnimSpeed: Math.max(0.5, Math.min(10, Number(body.textAnimSpeed ?? 5.0))),
+        textXPercent: Math.max(0, Math.min(100, Number(body.textXPercent ?? 50))),
+        textYPercent: Math.max(0, Math.min(100, Number(body.textYPercent ?? 18))),
+        textPosition: String(body.textPosition || 'upper'),
+        subEnabled: Boolean(body.subEnabled),
+        subModel: ['small.en', 'base.en', 'base'].includes(body.subModel) ? body.subModel : 'small.en',
+        subLang: String(body.subLang || 'auto'),
+        subMode: body.subMode === 'phrase' ? 'phrase' : 'karaoke',
+        subWordsPerLine: Math.max(1, Math.min(10, Number(body.subWordsPerLine ?? 4))),
+        subFontFamily: String(body.subFontFamily || 'Arial'),
+        subFontSize: Math.max(18, Math.min(140, Number(body.subFontSize ?? 70))),
+        subColor: String(body.subColor || '#FFFFFF'),
+        subHighlightColor: String(body.subHighlightColor || '#FFE066'),
+        subOutlineColor: String(body.subOutlineColor || '#000000'),
+        subOutlineWidth: Math.max(0, Math.min(16, Number(body.subOutlineWidth ?? 6))),
+        subBg: Number(body.subBgOpacity ?? (body.subBg ? 55 : 0)) > 0,
+        subBgOpacity: Math.max(0, Math.min(100, Number(body.subBgOpacity ?? (body.subBg ? 55 : 0)))),
+        subBgColor: String(body.subBgColor || '#000000'),
+        subUppercase: Boolean(body.subUppercase),
+        subXPercent: Math.max(5, Math.min(95, Number(body.subXPercent ?? 50))),
+        subYPercent: Math.max(5, Math.min(95, Number(body.subYPercent ?? 62))),
+        overlayImagePath: String(body.overlayImagePath || '').trim(),
+        overlayWidthPct: Math.max(5, Math.min(100, Number(body.overlayWidthPct ?? 100))),
+        overlayHeightPct: Math.max(0, Math.min(100, Number(body.overlayHeightPct ?? 0))),
+        overlayFit: ['cover', 'contain', 'stretch'].includes(body.overlayFit) ? body.overlayFit : 'cover',
+        overlayXPercent: Math.max(0, Math.min(100, Number(body.overlayXPercent ?? 50))),
+        overlayYPercent: Math.max(0, Math.min(100, Number(body.overlayYPercent ?? 100))),
+        overlayOpacity: Math.max(0, Math.min(100, Number(body.overlayOpacity ?? 100))),
+        overlayBlur: Math.max(0, Math.min(50, Number(body.overlayBlur ?? 0))),
+        overlayRadius: Math.max(0, Math.min(150, Number(body.overlayRadius ?? 0))),
+        overlayStart: body.overlayStart !== '' && body.overlayStart !== null && body.overlayStart !== undefined ? Number(body.overlayStart) : '',
+        overlayEnd: body.overlayEnd !== '' && body.overlayEnd !== null && body.overlayEnd !== undefined ? Number(body.overlayEnd) : '',
+        outroPath: String(body.outroPath || '').trim(),
+        exportFps: [0, 24, 30, 60].includes(Number(body.exportFps)) ? Number(body.exportFps) : 30,
+        exportRes: ['keep', '1080x1920', '720x1280'].includes(body.exportRes) ? body.exportRes : 'keep',
+        exportCrf: Math.max(14, Math.min(32, Number(body.exportCrf ?? 20))),
+        cleanMetadata: body.cleanMetadata !== false,
+        enhanceMode: ['none', 'cas', 'esrgan'].includes(body.enhanceMode) ? body.enhanceMode : 'none',
+      };
+      const cleanLayers = sanitizeLayers(body.layers);
+      if (cleanLayers !== null) {
+        preset.layers = cleanLayers;
+        const firstImg = cleanLayers.find((l) => l.type === 'image' && l.path);
+        const firstTxt = cleanLayers.find((l) => l.type === 'text' && l.text.trim());
+        preset.overlayImagePath = firstImg ? firstImg.path : '';
+        preset.text = firstTxt ? firstTxt.text : '';
+      }
+      const idx = list.findIndex((x) => x.id === id);
+      if (idx >= 0) list[idx] = preset;
+      else list.push(preset);
+      saveJson(PRESETS_FILE, list);
+      broadcast('presets', list);
+      return sendJson(res, 200, preset);
+    }
+
+    const delPreset = p.match(/^\/api\/presets\/([^/]+)$/);
+    if (req.method === 'DELETE' && delPreset) {
+      const id = decodeURIComponent(delPreset[1]);
+      const list = loadPresets().filter((x) => x.id !== id);
+      saveJson(PRESETS_FILE, list);
+      broadcast('presets', list);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Preview 5s render for a preset
+    if (req.method === 'POST' && p === '/api/presets/preview') {
+      const body = await readJsonBody(req);
+      let samplePath = String(body.samplePath || '').trim();
+      if (!samplePath || !fs.existsSync(samplePath)) {
+        // Fallback: latest downloaded .mp4 in downloads/
+        const found = [];
+        const walk = (d) => {
+          if (!fs.existsSync(d)) return;
+          for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            const full = path.join(d, e.name);
+            if (e.isDirectory()) walk(full);
+            else if (/\.mp4$/i.test(e.name)) found.push({ p: full, t: fs.statSync(full).mtimeMs });
+          }
+        };
+        walk(DOWNLOADS_DIR);
+        found.sort((a, b) => b.t - a.t);
+        samplePath = found[0]?.p || '';
+      }
+      if (!samplePath || !fs.existsSync(samplePath)) {
+        return sendJson(res, 400, { error: 'Hãy chọn 1 video mẫu (.mp4) hoặc tải 1 Reel trước khi bấm Xem thử.' });
+      }
+      const outPath = path.join(PREVIEWS_DIR, `preview_${Date.now()}.mp4`);
+      await renderWithPreset({
+        inputPath: samplePath,
+        outputPath: outPath,
+        preset: body.preset || {},
+        previewSeconds: 5,
+      });
+      return sendJson(res, 200, { ok: true, videoUrl: `/api/file?path=${encodeURIComponent(outPath)}` });
+    }
+
+    // Jobs
+    if (req.method === 'GET' && p === '/api/jobs') return sendJson(res, 200, loadJobs());
+    if (req.method === 'POST' && p === '/api/jobs') {
+      const body = await readJsonBody(req);
+      const rawUrls = String(body.urls || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^https?:\/\//i.test(s));
+      const uniqueUrls = [...new Set(rawUrls)];
+      const presetIds = Array.isArray(body.presetIds) ? body.presetIds.filter(Boolean) : [];
+      if (uniqueUrls.length === 0) return sendJson(res, 400, { error: 'Hãy dán ít nhất 1 link Facebook Reels hợp lệ.' });
+      if (presetIds.length === 0) return sendJson(res, 400, { error: 'Hãy chọn ít nhất 1 Preset để render.' });
+
+      const presets = loadPresets();
+      const settings = loadSettings();
+      const ts = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const jobId = `job-${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}-${crypto.randomBytes(2).toString('hex')}`;
+
+      const items = [];
+      for (const u of uniqueUrls) {
+        for (const pid of presetIds) {
+          const pr = presets.find((x) => x.id === pid);
+          items.push({
+            itemId: `${crypto.randomBytes(4).toString('hex')}`,
+            reelUrl: u,
+            presetId: pid,
+            presetName: pr?.name || pid,
+            status: 'pending',
+            progress: 0,
+            id: '',
+            page: '',
+            cleanCaption: '',
+            rawCaption: '',
+            sourceUrls: [],
+            chapUrl: '',
+            project: String(body.targetProject || '').trim(),
+            outputPath: '',
+            error: '',
+          });
+        }
+      }
+
+      const job = {
+        id: jobId,
+        createdAt: ts.toISOString(),
+        status: 'pending',
+        outputDir: body.outputDir || settings.defaultOutputDir || OUTPUTS_DIR,
+        concurrency: Math.max(1, Math.min(8, Number(body.concurrency || settings.concurrency || 2))),
+        autoScrape: body.autoScrape !== false,
+        autoCommentLink: body.autoCommentLink !== false,
+        autoPublishTtc: Boolean(body.autoPublishTtc),
+        pauseForReview: Boolean(body.pauseForReview),
+        maxChapters: Math.max(0, Number(body.maxChapters || 0)),
+        targetProject: String(body.targetProject || '').trim(),
+        presetIds,
+        reels: uniqueUrls.map((u) => ({ url: u, status: 'pending', scrapeStatus: 'pending', sourceUrl: '' })),
+        items,
+      };
+
+      const jobs = loadJobs();
+      jobs.unshift(job);
+      saveJobs(jobs);
+      broadcast('job', job);
+
+      // Start asynchronously
+      runPipelineJob(jobId).catch((err) => {
+        pushLog(`❌ Lỗi nghiêm trọng job ${jobId}: ${err?.message || err}`, 'error', jobId);
+      });
+      return sendJson(res, 200, job);
+    }
+
+    // TTC Studio Playwright Login & Auto-Publish endpoints
+    if (req.method === 'POST' && p === '/api/ttc/login') {
+      const q = getTtcQueueStatus();
+      if (q.active || q.total > 0) {
+        return sendJson(res, 409, { error: 'TTC Studio đang có bài đang đăng/chờ lượt — hãy chờ xong rồi mới mở đăng nhập.' });
+      }
+      const cms = loadSettings().cmsConfig || {};
+      openTtcLogin({
+        portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+        onLog: (m) => pushLog(m, 'info', 'TTC-LOGIN'),
+      }).catch((err) => pushLog(`Lỗi mở đăng nhập TTC Studio: ${err?.message || err}`, 'error', 'TTC-LOGIN'));
+      return sendJson(res, 200, { ok: true, msg: 'Đã mở cửa sổ Chrome đăng nhập TTC Studio.' });
+    }
+    if (req.method === 'GET' && p === '/api/ttc/status') {
+      return sendJson(res, 200, { ...getTtcStatus(), queue: getTtcQueueStatus() });
+    }
+
+    // Facebook 1-time Login & Comment Link Extraction endpoints
+    if (req.method === 'POST' && p === '/api/fb/login') {
+      const q = getFbStatus().queue;
+      if (q.active || q.total > 0) {
+        return sendJson(res, 409, { error: 'Tool đang quét bình luận Facebook — vui lòng chờ xong rồi mới mở đăng nhập.' });
+      }
+      openFbLogin({
+        onLog: (m) => pushLog(m, 'info', 'FB-LOGIN'),
+      }).catch((err) => pushLog(`Lỗi mở đăng nhập Facebook: ${err?.message || err}`, 'error', 'FB-LOGIN'));
+      return sendJson(res, 200, { ok: true, msg: 'Đã mở cửa sổ Chrome đăng nhập Facebook.' });
+    }
+    if (req.method === 'GET' && p === '/api/fb/status') {
+      return sendJson(res, 200, getFbStatus());
+    }
+
+    // ================= INTEGRATED FB REEL POSTER APIs =================
+    if (req.method === 'GET' && p === '/api/poster/accounts') {
+      return sendJson(res, 200, {
+        available: isPosterAvailable(),
+        accounts: listPosterAccounts(),
+        logs: fbLogsBuffer.slice(-200),
+      });
+    }
+
+    if (req.method === 'POST' && p === '/api/poster/accounts') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      if (!validPosterName(name)) {
+        return sendJson(res, 400, { error: 'Tên nick không hợp lệ (chỉ chữ, số, _, - và tối đa 32 ký tự).' });
+      }
+      const list = loadPosterAccounts();
+      const idx = list.findIndex((a) => a.name === name);
+      const prev = idx >= 0 ? list[idx] : {};
+      const next = {
+        ...prev,
+        name,
+        enabled: body.enabled !== undefined ? Boolean(body.enabled) : (prev.enabled !== false),
+        sheet: body.sheetUrl !== undefined ? String(body.sheetUrl).trim() : (prev.sheet || ''),
+        startRow: Number(body.startRow ?? prev.startRow ?? 3) || 3,
+        delaySeconds: Math.max(5, Number(body.delaySeconds ?? prev.delaySeconds ?? 60) || 60),
+        minHoursBetweenPosts: Math.max(0, Number(body.minHoursBetweenPosts ?? prev.minHoursBetweenPosts ?? 6)),
+        commentPrefix: body.commentPrefix !== undefined ? String(body.commentPrefix) : (prev.commentPrefix ?? 'NEXT PART :'),
+        skipUnavailable: body.skipUnavailable !== undefined ? Boolean(body.skipUnavailable) : (prev.skipUnavailable ?? true),
+      };
+      // Only overwrite proxy when user explicitly sends a new non-empty value or clearProxy: true
+      if (body.clearProxy) next.proxy = '';
+      else if (typeof body.proxy === 'string' && body.proxy.trim()) next.proxy = body.proxy.trim();
+
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+      savePosterAccounts(list);
+      const out = listPosterAccounts();
+      broadcastFbStatus(out);
+      return sendJson(res, 200, { ok: true, accounts: out });
+    }
+
+    const posterDelMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)$/);
+    if (req.method === 'DELETE' && posterDelMatch) {
+      const name = decodeURIComponent(posterDelMatch[1]);
+      const cur = listPosterAccounts().find((a) => a.name === name);
+      if (!cur) return sendJson(res, 404, { error: 'Không tìm thấy nick.' });
+      if (cur.running) return sendJson(res, 409, { error: 'Hãy dừng nick trước khi xóa.' });
+      const list = loadPosterAccounts().filter((a) => a.name !== name);
+      savePosterAccounts(list);
+      const out = listPosterAccounts();
+      broadcastFbStatus(out);
+      return sendJson(res, 200, { ok: true, accounts: out });
+    }
+
+    const posterPcMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/page-check$/);
+    if (req.method === 'GET' && posterPcMatch) {
+      const name = decodeURIComponent(posterPcMatch[1]);
+      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
+      return sendJson(res, 200, getPageCheckReport(name));
+    }
+
+    const posterPagesMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/pages$/);
+    if (posterPagesMatch && req.method === 'GET') {
+      const name = decodeURIComponent(posterPagesMatch[1]);
+      return sendJson(res, 200, { name, pages: getSavedPagesForAccount(name) });
+    }
+    if (posterPagesMatch && req.method === 'POST') {
+      const name = decodeURIComponent(posterPagesMatch[1]);
+      const body = await readJsonBody(req);
+      savePagesForAccount(name, body.pages || []);
+      const pages = getSavedPagesForAccount(name);
+      broadcastFbStatus();
+      return sendJson(res, 200, { ok: true, name, pages });
+    }
+
+    const posterImportMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/import-sheet-pages$/);
+    if (req.method === 'POST' && posterImportMatch) {
+      const name = decodeURIComponent(posterImportMatch[1]);
+      try {
+        const pages = await importPagesFromSheet(name);
+        broadcastFbStatus();
+        return sendJson(res, 200, { ok: true, name, count: pages.length, pages });
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/poster/stop-all') {
+      const stopped = stopAllPosterWorkers();
+      pushFbLog('SYSTEM', `Đã gửi lệnh dừng ${stopped} nick đang chạy.`, 'warn');
+      broadcastFbStatus();
+      return sendJson(res, 200, { ok: true, stopped });
+    }
+
+    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch)$/);
+    if (req.method === 'POST' && posterActMatch) {
+      const name = decodeURIComponent(posterActMatch[1]);
+      const action = posterActMatch[2];
+      const acc = loadPosterAccounts().find((a) => a.name === name);
+      if (!acc) return sendJson(res, 404, { error: `Không tìm thấy nick "${name}".` });
+      try {
+        if (action === 'stop') {
+          stopPosterWorker(name);
+          pushFbLog(name, 'Đang gửi lệnh dừng...', 'warn');
+          return sendJson(res, 200, { ok: true });
+        }
+        if (action === 'login') {
+          openPosterLogin(name);
+          pushFbLog(name, 'Đã mở cửa sổ Chrome đăng nhập FB riêng — đăng nhập xong nhấn Enter ở cửa sổ đen để lưu phiên.', 'info');
+          return sendJson(res, 200, { ok: true });
+        }
+        if (action === 'extensions') {
+          openPosterExtensions(name);
+          pushFbLog(name, 'Đã mở cửa sổ cài tiện ích (Extension) cho profile này.', 'info');
+          return sendJson(res, 200, { ok: true });
+        }
+        if (action === 'check-pages') {
+          if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
+            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet.` });
+          }
+          spawnPosterWorker({
+            name,
+            extraArgs: ['--check-pages'],
+            mode: 'Check Page còn/mất & view',
+            onLog: pushFbLog,
+            onStatus: broadcastFbStatus,
+          });
+          return sendJson(res, 200, { ok: true });
+        }
+        if (action === 'resume-batch') {
+          const lb = loadLastBatches()[name];
+          if (!lb || !fs.existsSync(lb.csvPath)) {
+            return sendJson(res, 400, { error: `Nick "${name}" chưa có batch phân phối nào từ Reel Studio.` });
+          }
+          spawnPosterWorker({
+            name,
+            extraArgs: ['--sheet', lb.csvPath, '--state', lb.statePath, '--start', '3'],
+            mode: `Chạy tiếp batch (${lb.count} bài)`,
+            csvPath: lb.csvPath,
+            statePath: lb.statePath,
+            onLog: pushFbLog,
+            onStatus: broadcastFbStatus,
+          });
+          return sendJson(res, 200, { ok: true });
+        }
+      } catch (err) {
+        return sendJson(res, 409, { error: err?.message || String(err) });
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/poster/dispatch') {
+      const body = await readJsonBody(req);
+      const assignments = Array.isArray(body.assignments) ? body.assignments : [];
+      const startNow = Boolean(body.startNow);
+      const testOne = Boolean(body.testOne);
+      const markQueued = body.markQueued !== false;
+      const delaySecOverride = body.delaySeconds ? Math.max(5, Number(body.delaySeconds)) : 0;
+      const minHoursOverride = body.minHoursBetweenPosts !== undefined && body.minHoursBetweenPosts !== '' ? Math.max(0, Number(body.minHoursBetweenPosts)) : null;
+
+      if (assignments.length === 0) {
+        return sendJson(res, 400, { error: 'Chưa có dòng phân phối nào — hãy bấm "Tự động ghép cặp" trước!' });
+      }
+
+      // Group rows by VIA account
+      const byAcc = new Map();
+      const dispatchedItemIds = new Set();
+      for (const a of assignments) {
+        const nick = String(a.account || '').trim();
+        const pageUrl = String(a.pageUrl || '').trim();
+        const videoPath = String(a.videoPath || '').trim();
+        if (!nick || !pageUrl || !videoPath) continue;
+        if (!byAcc.has(nick)) byAcc.set(nick, []);
+        byAcc.get(nick).push(a);
+        if (a.itemId) dispatchedItemIds.add(String(a.itemId));
+      }
+      if (byAcc.size === 0) {
+        return sendJson(res, 400, { error: 'Các dòng phân phối thiếu VIA, Link Page hoặc File Video.' });
+      }
+
+      const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+      const results = [];
+      const accList = loadPosterAccounts();
+
+      for (const [nick, rows] of byAcc) {
+        const acc = accList.find((x) => x.name === nick);
+        if (!acc) {
+          results.push({ account: nick, ok: false, error: `Không tìm thấy nick "${nick}"` });
+          continue;
+        }
+        const batch = writeQueueCsv(nick, rows, stamp);
+        let started = false;
+        let startError = '';
+        if (startNow) {
+          const extra = ['--sheet', batch.csvPath, '--state', batch.statePath, '--start', '3'];
+          if (delaySecOverride > 0) extra.push('--delay', String(delaySecOverride));
+          if (minHoursOverride !== null) extra.push('--min-hours', String(minHoursOverride));
+          if (testOne) extra.push('--limit', '1');
+          try {
+            spawnPosterWorker({
+              name: nick,
+              extraArgs: extra,
+              mode: testOne ? `Chạy thử 1 bài` : `Đăng batch (${batch.count} bài)`,
+              csvPath: batch.csvPath,
+              statePath: batch.statePath,
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+            started = true;
+          } catch (err) {
+            startError = err?.message || String(err);
+          }
+        }
+        results.push({ account: nick, ok: !startError, started, startError, ...batch });
+      }
+
+      // Mark dispatched items as 'queued' inside jobs.json / manual_contents.json so Kết quả & Xuất file updates cleanly
+      if (markQueued && dispatchedItemIds.size > 0) {
+        let anyChanged = false;
+        for (const itemId of dispatchedItemIds) {
+          const hit = findAndUpdateItem(itemId, (it) => {
+            if (!it.contentStatus || it.contentStatus === 'ready') {
+              it.contentStatus = 'queued';
+              anyChanged = true;
+            }
+          });
+          if (hit && hit.source === 'job') anyChanged = true;
+        }
+        if (anyChanged) {
+          broadcast('jobs_sync', { jobs: loadJobs() });
+        }
+      }
+
+      broadcastFbStatus();
+      return sendJson(res, 200, { ok: true, results });
+    }
+
+    const fbCmtMatch = p.match(/^\/api\/jobs\/([^/]+)\/reels\/(\d+)\/find-comment-link$/);
+    if (req.method === 'POST' && fbCmtMatch) {
+      const jobId = decodeURIComponent(fbCmtMatch[1]);
+      const idx = Number(fbCmtMatch[2]);
+      const snapJobs = loadJobs();
+      const snapJob = snapJobs.find((j) => j.id === jobId);
+      if (!snapJob || !snapJob.reels || !snapJob.reels[idx]) return sendJson(res, 404, { error: 'Không tìm thấy dòng Reel.' });
+      const snapReel = snapJob.reels[idx];
+      try {
+        const cmt = await extractLinkFromReelComments({
+          reelUrl: snapReel.url,
+          pageAuthor: snapReel.meta?.uploader || '',
+          headless: true,
+          onLog: (m) => pushLog(m, 'info', `CMT#${idx + 1}`),
+        });
+        if (!cmt.ok || !cmt.sourceUrl) {
+          return sendJson(res, 404, { error: `Đã quét ${cmt.articleCount || 0} bình luận nhưng chưa thấy link truyện/báo bên ngoài.` });
+        }
+        const freshJobs = loadJobs();
+        const freshJob = freshJobs.find((j) => j.id === jobId);
+        if (freshJob && freshJob.reels && freshJob.reels[idx]) {
+          const r = freshJob.reels[idx];
+          r.sourceUrl = cmt.sourceUrl;
+          r.sourceOrigin = cmt.authorMatched ? 'comment_author' : 'comment';
+          r.scrapeError = '';
+          for (const it of (freshJob.items || [])) {
+            if (it.reelUrl === r.url) {
+              it.sourceUrls = [cmt.sourceUrl];
+              it.sourceOrigin = r.sourceOrigin;
+            }
+          }
+          saveJobs(freshJobs);
+          broadcast('job', freshJob);
+        }
+        return sendJson(res, 200, cmt);
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
+
+    const ttcPubMatch = p.match(/^\/api\/jobs\/([^/]+)\/reels\/(\d+)\/publish-ttc$/);
+    if (req.method === 'POST' && ttcPubMatch) {
+      const jobId = decodeURIComponent(ttcPubMatch[1]);
+      const idx = Number(ttcPubMatch[2]);
+      const body = await readJsonBody(req);
+
+      // Helper always reloads latest jobs.json so concurrent queued clicks never overwrite each other!
+      const updateTtcReel = (updater) => {
+        const freshJobs = loadJobs();
+        const freshJob = freshJobs.find((j) => j.id === jobId);
+        if (!freshJob || !freshJob.reels || !freshJob.reels[idx]) return null;
+        updater(freshJob, freshJob.reels[idx]);
+        saveJobs(freshJobs);
+        broadcast('job', freshJob);
+        return freshJob;
+      };
+
+      const snapJobs = loadJobs();
+      const snapJob = snapJobs.find((j) => j.id === jobId);
+      if (!snapJob || !snapJob.reels || !snapJob.reels[idx]) return sendJson(res, 404, { error: 'Không tìm thấy dòng Reel.' });
+      const snapReel = snapJob.reels[idx];
+      if (snapReel.ttcStatus === 'publishing' || snapReel.ttcStatus === 'queued') {
+        return sendJson(res, 409, { error: 'Bài này đang đăng hoặc đang xếp hàng TTC Studio rồi!' });
+      }
+      const startUrl = unwrapRedirectUrl(String(body.sourceUrl ?? snapReel.sourceUrl ?? '').trim());
+      if (!/^https?:\/\//i.test(startUrl)) return sendJson(res, 400, { error: 'Hãy dán link truyện nguồn vào ô cột 2 trước!' });
+      const maxCh = Math.max(1, Math.min(20, Number(body.maxChapters ?? snapJob.maxChapters ?? 2) || 20));
+      const storyTitle = snapReel.scraped?.title || '';
+      const cms = loadSettings().cmsConfig || {};
+
+      const qNow = getTtcQueueStatus();
+      updateTtcReel((_j, r) => {
+        r.sourceUrl = startUrl;
+        r.ttcStatus = qNow.total > 0 ? 'queued' : 'publishing';
+        r.ttcError = '';
+      });
+
+      try {
+        const chUrls = await discoverChapterUrlsForTtc({
+          startUrl,
+          maxChapters: maxCh,
+          onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
+        });
+        const pub = await publishToTtcStudio({
+          chapterUrls: chUrls,
+          storyTitle,
+          portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+          siteId: cms.siteId || '',
+          maxChapters: maxCh,
+          headless: true,
+          onStart: () => {
+            updateTtcReel((_j, r) => { r.ttcStatus = 'publishing'; });
+          },
+          onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
+        });
+        updateTtcReel((j, r) => {
+          r.ttcStatus = 'done';
+          r.chap1Url = pub.chap1Url || '';
+          r.ttcError = '';
+          for (const it of (j.items || [])) {
+            if (it.reelUrl === r.url && pub.chap1Url) {
+              it.chapUrl = pub.chap1Url;
+            }
+          }
+        });
+        return sendJson(res, 200, { ok: true, ...pub });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        updateTtcReel((_j, r) => {
+          r.ttcStatus = 'error';
+          r.ttcError = msg;
+        });
+        return sendJson(res, 400, { error: msg });
+      }
+    }
+
+    const scrapeReelMatch = p.match(/^\/api\/jobs\/([^/]+)\/reels\/(\d+)\/scrape$/);
+    if (req.method === 'POST' && scrapeReelMatch) {
+      const jobId = decodeURIComponent(scrapeReelMatch[1]);
+      const idx = Number(scrapeReelMatch[2]);
+      const body = await readJsonBody(req);
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job || !job.reels || !job.reels[idx]) return sendJson(res, 404, { error: 'Không tìm thấy dòng Reel.' });
+      const reel = job.reels[idx];
+      const nextUrl = unwrapRedirectUrl(String(body.sourceUrl ?? reel.sourceUrl ?? '').trim());
+      if (!/^https?:\/\//i.test(nextUrl)) return sendJson(res, 400, { error: 'Hãy dán link truyện/báo hợp lệ (http/https).' });
+      reel.sourceUrl = nextUrl;
+      reel.scrapeStatus = 'scraping';
+      reel.scrapeError = '';
+      saveJobs(jobs);
+      broadcast('job', job);
+
+      const jobOutDir = job.jobOutDir || path.join(job.outputDir || OUTPUTS_DIR, jobId);
+      try {
+        const sc = await scrapeStoryUrl({
+          url: nextUrl,
+          maxChapters: Number(body.maxChapters ?? job.maxChapters ?? 0),
+          outDir: path.join(jobOutDir, 'scraped'),
+          slug: reel.meta?.id || `reel_${idx + 1}`,
+          onLog: (m) => pushLog(m, 'info', `CÀO#${idx + 1}`),
+        });
+        reel.scrapeStatus = 'done';
+        reel.scraped = {
+          title: sc.title,
+          chapterCount: sc.chapterCount,
+          totalChars: sc.totalChars,
+          preview: sc.preview,
+          jsonPath: sc.jsonPath,
+          txtPath: sc.txtPath,
+        };
+        for (const it of (job.items || [])) {
+          if (it.reelUrl === reel.url) {
+            it.sourceUrls = [nextUrl, ...(it.sourceUrls || []).filter((u) => u !== nextUrl)];
+            it.scrapedTitle = sc.title;
+            it.chapterCount = sc.chapterCount;
+            it.scrapedJsonPath = sc.jsonPath;
+            it.scrapedTxtPath = sc.txtPath;
+          }
+        }
+        saveJobs(jobs);
+        broadcast('job', job);
+        return sendJson(res, 200, { ok: true, scraped: reel.scraped });
+      } catch (err) {
+        reel.scrapeStatus = 'needs_manual';
+        reel.scrapeError = err?.message || String(err);
+        saveJobs(jobs);
+        broadcast('job', job);
+        return sendJson(res, 400, { error: reel.scrapeError });
+      }
+    }
+
+    if (req.method === 'GET' && p === '/api/scraped') {
+      const filePath = url.searchParams.get('path') || '';
+      if (!filePath || !filePath.toLowerCase().endsWith('.json') || !fs.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Không tìm thấy dữ liệu cào.' });
+      }
+      const resolved = path.resolve(filePath).toLowerCase();
+      const settings = loadSettings();
+      const allowed = [__dirname, settings.defaultOutputDir || OUTPUTS_DIR].map((r) => path.resolve(r).toLowerCase());
+      if (!allowed.some((r) => resolved.startsWith(r))) return sendJson(res, 403, { error: 'Forbidden' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      return fs.createReadStream(filePath).pipe(res);
+    }
+
+    const jobHasIssueServer = (j) => {
+      if (!j) return false;
+      if (j.status === 'error' || j.status === 'partial' || j.status === 'cancelled') return true;
+      if ((j.items || []).some((it) => it.status === 'error')) return true;
+      if ((j.reels || []).some((r) =>
+        r.status === 'error'
+        || r.scrapeStatus === 'needs_manual'
+        || r.scrapeStatus === 'await_review'
+        || r.ttcStatus === 'error'
+      )) return true;
+      return false;
+    };
+
+    if (req.method === 'POST' && p === '/api/jobs/clear-done') {
+      const jobs = loadJobs();
+      const kept = jobs.filter((j) => j.status === 'running' || activeJobs.has(j.id) || j.status !== 'done' || jobHasIssueServer(j));
+      const deletedCount = jobs.length - kept.length;
+      saveJobs(kept);
+      broadcast('jobs_sync', { jobs: kept });
+      return sendJson(res, 200, { ok: true, deletedCount, remaining: kept.length, jobs: kept });
+    }
+
+    const delJobMatch = p.match(/^\/api\/jobs\/([^/]+)$/);
+    if (req.method === 'DELETE' && delJobMatch) {
+      const id = decodeURIComponent(delJobMatch[1]);
+      if (activeJobs.has(id)) {
+        return sendJson(res, 409, { error: 'Job đang chạy — hãy bấm Hủy Job trước khi xóa.' });
+      }
+      const jobs = loadJobs();
+      const idx = jobs.findIndex((j) => j.id === id);
+      if (idx < 0) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+      jobs.splice(idx, 1);
+      saveJobs(jobs);
+      broadcast('jobs_sync', { jobs });
+      return sendJson(res, 200, { ok: true, deletedId: id, remaining: jobs.length, jobs });
+    }
+
+    const cancelMatch = p.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+    if (req.method === 'POST' && cancelMatch) {
+      const id = decodeURIComponent(cancelMatch[1]);
+      const ctrl = activeJobs.get(id);
+      if (ctrl) {
+        ctrl.cancelled = true;
+        for (const c of ctrl.children) killProc(c);
+        pushLog(`Đang hủy job ${id}...`, 'warn', id);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const patchItemMatch = p.match(/^\/api\/jobs\/([^/]+)\/items\/([^/]+)$/);
+    if (req.method === 'PATCH' && patchItemMatch) {
+      const jobId = decodeURIComponent(patchItemMatch[1]);
+      const itemId = decodeURIComponent(patchItemMatch[2]);
+      const body = await readJsonBody(req);
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+      const item = job.items.find((it) => it.itemId === itemId);
+      if (!item) return sendJson(res, 404, { error: 'Không tìm thấy dòng.' });
+      for (const field of ['id', 'page', 'chapUrl', 'cleanCaption']) {
+        if (body[field] !== undefined) item[field] = String(body[field]);
+      }
+      saveJobs(jobs);
+      broadcast('job', job);
+      return sendJson(res, 200, item);
+    }
+
+    const exportMatch = p.match(/^\/api\/jobs\/([^/]+)\/export$/);
+    if (req.method === 'POST' && exportMatch) {
+      const jobId = decodeURIComponent(exportMatch[1]);
+      const body = await readJsonBody(req);
+      const format = body.format === 'csv' ? 'csv' : 'xlsx';
+      const settings = loadSettings();
+      const fbPosterFormat = body.fbPosterFormat !== undefined ? Boolean(body.fbPosterFormat) : settings.fbPosterFormat;
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+      const doneItems = job.items.filter((it) => it.status === 'done');
+      if (doneItems.length === 0) return sendJson(res, 400, { error: 'Job này chưa có video hoàn thành nào để xuất.' });
+      const outDir = job.jobOutDir || path.join(job.outputDir || OUTPUTS_DIR, jobId);
+      const outPath = path.join(outDir, `${jobId}.${format}`);
+      if (format === 'xlsx') await exportExcel({ items: doneItems, outputPath: outPath, fbPosterFormat });
+      else exportCsv({ items: doneItems, outputPath: outPath, fbPosterFormat });
+      return sendJson(res, 200, { ok: true, path: outPath, downloadUrl: `/api/file?path=${encodeURIComponent(outPath)}&dl=1` });
+    }
+
+    // Unified Kho Content Hub APIs
+    if (req.method === 'GET' && p === '/api/contents') {
+      const settings = loadSettings();
+      const storageDir = settings.defaultOutputDir || OUTPUTS_DIR;
+      const items = await buildAllContents();
+      return sendJson(res, 200, {
+        items,
+        projects: loadProjects(),
+        storageDir,
+        diskFreeGb: getDiskFreeGb(storageDir),
+      });
+    }
+
+    if (req.method === 'POST' && p === '/api/contents') {
+      const body = await readJsonBody(req);
+      const item = {
+        itemId: `man_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        title: String(body.title || 'Content mới').trim(),
+        presetName: String(body.presetName || 'Thủ công').trim(),
+        project: String(body.project || '').trim(),
+        cleanCaption: String(body.cleanCaption || ''),
+        chapUrl: String(body.chapUrl || '').trim(),
+        sourceUrls: body.sourceUrl ? [String(body.sourceUrl).trim()] : [],
+        outputPath: String(body.outputPath || '').trim(),
+        reelUrl: String(body.reelUrl || '').trim(),
+        page: String(body.page || '').trim(),
+        status: body.outputPath ? 'done' : 'pending',
+        contentStatus: body.outputPath ? 'ready' : 'no_video',
+        createdAt: new Date().toISOString(),
+      };
+      const manual = loadManualContents();
+      manual.unshift(item);
+      saveJson(MANUAL_FILE, manual);
+      return sendJson(res, 200, await enrichContentItem(item, 'Thủ công', item.createdAt));
+    }
+
+    if (req.method === 'POST' && p === '/api/contents/export') {
+      const body = await readJsonBody(req);
+      const format = body.format === 'csv' ? 'csv' : 'xlsx';
+      const ids = Array.isArray(body.itemIds) && body.itemIds.length > 0 ? new Set(body.itemIds) : null;
+      const all = await buildAllContents();
+      const picked = ids ? all.filter((it) => ids.has(it.itemId)) : all;
+      if (picked.length === 0) return sendJson(res, 400, { error: 'Chưa có content nào để xuất.' });
+      const settings = loadSettings();
+      const baseDir = settings.defaultOutputDir || OUTPUTS_DIR;
+      fs.mkdirSync(baseDir, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.T-]/g, '').slice(0, 14);
+      const outPath = path.join(baseDir, `kho_content_${ts}.${format}`);
+      if (format === 'xlsx') await exportExcel({ items: picked, outputPath: outPath, fbPosterFormat: settings.fbPosterFormat });
+      else exportCsv({ items: picked, outputPath: outPath, fbPosterFormat: settings.fbPosterFormat });
+      return sendJson(res, 200, { ok: true, count: picked.length, path: outPath, downloadUrl: `/api/file?path=${encodeURIComponent(outPath)}&dl=1` });
+    }
+
+    if (req.method === 'POST' && p === '/api/contents/export-bundle') {
+      const body = await readJsonBody(req);
+      const ids = Array.isArray(body.itemIds) && body.itemIds.length > 0 ? new Set(body.itemIds) : null;
+      const all = await buildAllContents();
+      const picked = ids ? all.filter((it) => ids.has(it.itemId)) : all;
+      if (picked.length === 0) return sendJson(res, 400, { error: 'Chưa có content nào để đóng gói.' });
+      const settings = loadSettings();
+      const baseDir = settings.defaultOutputDir || OUTPUTS_DIR;
+      const ts = new Date().toISOString().replace(/[:.T-]/g, '').slice(0, 14);
+      const bundleDir = path.join(baseDir, `goi_content_${ts}`);
+      fs.mkdirSync(bundleDir, { recursive: true });
+      const mapped = [];
+      let copied = 0;
+      for (let i = 0; i < picked.length; i++) {
+        const it = picked[i];
+        let destVid = '';
+        if (it.outputPath && fs.existsSync(it.outputPath)) {
+          const fn = `${String(i + 1).padStart(3, '0')}_${safeFileName(it.title || 'video')}${path.extname(it.outputPath) || '.mp4'}`;
+          destVid = path.join(bundleDir, fn);
+          try { fs.copyFileSync(it.outputPath, destVid); copied++; } catch { destVid = it.outputPath; }
+        }
+        mapped.push({ ...it, outputPath: destVid || it.outputPath });
+      }
+      const xlsxPath = path.join(bundleDir, `danh_sach_${ts}.xlsx`);
+      const csvPath = path.join(bundleDir, `danh_sach_${ts}.csv`);
+      await exportExcel({ items: mapped, outputPath: xlsxPath, fbPosterFormat: settings.fbPosterFormat });
+      exportCsv({ items: mapped, outputPath: csvPath, fbPosterFormat: settings.fbPosterFormat });
+      openFolderOnTop(bundleDir);
+      return sendJson(res, 200, { ok: true, count: picked.length, copied, bundleDir });
+    }
+
+    const contentMatch = p.match(/^\/api\/contents\/([^/]+)$/);
+    if (req.method === 'PATCH' && contentMatch) {
+      const itemId = decodeURIComponent(contentMatch[1]);
+      const body = await readJsonBody(req);
+      const hit = findAndUpdateItem(itemId, (item) => {
+        for (const f of ['title', 'cleanCaption', 'chapUrl', 'page', 'project', 'outputPath', 'reelUrl', 'presetName']) {
+          if (body[f] !== undefined) item[f] = String(body[f]);
+        }
+        if (body.contentStatus && ['ready', 'queued', 'used', 'archived', 'no_video'].includes(body.contentStatus)) {
+          item.contentStatus = body.contentStatus;
+        }
+        return item;
+      });
+      if (!hit) return sendJson(res, 404, { error: 'Không tìm thấy content.' });
+      return sendJson(res, 200, { ok: true, item: hit.result });
+    }
+    if (req.method === 'DELETE' && contentMatch) {
+      const itemId = decodeURIComponent(contentMatch[1]);
+      const hit = findAndUpdateItem(itemId, (_item, arr, idx) => {
+        arr.splice(idx, 1);
+        return true;
+      });
+      if (!hit) return sendJson(res, 404, { error: 'Không tìm thấy content.' });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Projects CRUD
+    if (req.method === 'GET' && p === '/api/projects') return sendJson(res, 200, loadProjects());
+    if (req.method === 'POST' && p === '/api/projects') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim().slice(0, 40);
+      if (!name) return sendJson(res, 400, { error: 'Tên dự án không được trống.' });
+      const list = loadProjects();
+      if (!list.includes(name)) {
+        list.push(name);
+        saveJson(PROJECTS_FILE, list);
+      }
+      return sendJson(res, 200, list);
+    }
+    const delProj = p.match(/^\/api\/projects\/([^/]+)$/);
+    if (req.method === 'DELETE' && delProj) {
+      const name = decodeURIComponent(delProj[1]);
+      const next = loadProjects().filter((x) => x !== name);
+      saveJson(PROJECTS_FILE, next);
+      return sendJson(res, 200, next);
+    }
+
+    // Cached video thumbnail extractor (for Kho Content cards)
+    if (req.method === 'GET' && p === '/api/video-thumb') {
+      const filePath = url.searchParams.get('path') || '';
+      if (!isAllowedMediaPath(filePath)) return sendJson(res, 404, { error: 'Video not found' });
+      const stat = fs.statSync(filePath);
+      const hash = crypto.createHash('md5').update(`${filePath}|${stat.mtimeMs}`).digest('hex');
+      const thumbPath = path.join(THUMBS_DIR, `${hash}.jpg`);
+      if (!fs.existsSync(thumbPath)) {
+        const ff = resolveBinary('ffmpeg');
+        if (ff) {
+          await new Promise((resolve) => {
+            const c = spawn(ff, ['-y', '-ss', '0.5', '-i', filePath, '-frames:v', '1', '-vf', 'scale=260:-1', '-q:v', '4', thumbPath], { windowsHide: true });
+            c.on('close', resolve);
+            c.on('error', resolve);
+          });
+        }
+      }
+      if (!fs.existsSync(thumbPath)) return sendJson(res, 404, { error: 'Thumb failed' });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+      return fs.createReadStream(thumbPath).pipe(res);
+    }
+
+    // Upload picked file (image / video / lut / cookies) directly from browser's native file picker!
+    if (req.method === 'POST' && p === '/api/upload-asset') {
+      const kind = String(url.searchParams.get('kind') || 'file').replace(/[^a-z0-9_-]/gi, '');
+      const rawName = String(url.searchParams.get('name') || 'file.bin');
+      const ext = path.extname(rawName).toLowerCase();
+      const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.mkv', '.cube', '.txt', '.ttf', '.otf'];
+      if (!allowed.includes(ext)) {
+        return sendJson(res, 400, { error: `Định dạng file không hỗ trợ: "${ext}"` });
+      }
+      const base = safeFileName(path.basename(rawName, ext));
+      const destName = `${kind}_${Date.now()}_${base}${ext}`;
+      const destPath = path.join(ASSETS_DIR, destName);
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(destPath);
+        req.pipe(ws);
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+      });
+      return sendJson(res, 200, { ok: true, path: destPath, name: path.basename(rawName) });
+    }
+
+    // Native Windows pickers
+    if (req.method === 'POST' && p === '/api/pick-folder') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const picked = await pickDialogWin('folder', 'All Files|*.*', body.initialDir || loadSettings().defaultOutputDir || OUTPUTS_DIR);
+      return sendJson(res, 200, { path: picked });
+    }
+    if (req.method === 'POST' && p === '/api/pick-file') {
+      const body = await readJsonBody(req);
+      const kind = body.kind || 'all';
+      const filter = kind === 'video'
+        ? 'Video MP4 (*.mp4;*.mov;*.mkv)|*.mp4;*.mov;*.mkv|All Files|*.*'
+        : kind === 'image'
+          ? 'Ảnh (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files|*.*'
+          : kind === 'cookies'
+          ? 'Cookies (*.txt)|*.txt|All Files|*.*'
+          : kind === 'lut'
+            ? 'LUT Cube (*.cube)|*.cube|All Files|*.*'
+            : 'All Files|*.*';
+      const picked = await pickDialogWin('file', filter);
+      return sendJson(res, 200, { path: picked });
+    }
+    if (req.method === 'POST' && p === '/api/open-folder') {
+      const body = await readJsonBody(req);
+      const target = body.path && fs.existsSync(body.path) ? body.path : __dirname;
+      openFolderOnTop(target);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Open URL in our built-in native WebView2 mini browser popup (single-instance, always on top, toolbar + Sao chép link!)
+    if (req.method === 'POST' && p === '/api/open-browser') {
+      const body = await readJsonBody(req);
+      const targetUrl = unwrapRedirectUrl(String(body.url || '').trim());
+      if (!/^https?:\/\//i.test(targetUrl)) {
+        return sendJson(res, 400, { error: 'Link không hợp lệ (chỉ hỗ trợ http/https).' });
+      }
+      const miniExe = path.join(__dirname, 'tools', 'minibrowser', 'ReelMiniBrowser.exe');
+      const profDir = path.join(__dirname, 'webview-profile');
+      fs.mkdirSync(profDir, { recursive: true });
+      if (fs.existsSync(miniExe)) {
+        const child = spawn(miniExe, [targetUrl, profDir], { detached: true, stdio: 'ignore' });
+        const launchedPid = child.pid || 0;
+        child.unref();
+        focusWindowAsync(launchedPid, 'ReelMiniBrowser', '');
+        return sendJson(res, 200, { ok: true, pid: launchedPid, browser: 'ReelMiniBrowser.exe' });
+      }
+      // Fallback: Chrome/Edge --app
+      const candidates = [
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      ];
+      const browserExe = candidates.find((c) => fs.existsSync(c));
+      if (!browserExe) {
+        return sendJson(res, 500, { error: 'Không tìm thấy trình duyệt nội bộ hoặc Chrome/Edge.' });
+      }
+      const child = spawn(browserExe, [
+        `--user-data-dir=${path.join(__dirname, 'browser-profile')}`,
+        '--new-window',
+        `--app=${targetUrl}`,
+        '--window-size=1040,760',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+      ], { detached: true, stdio: 'ignore' });
+      const launchedPid = child.pid || 0;
+      child.unref();
+      focusWindowAsync(launchedPid, browserExe.toLowerCase().includes('msedge') ? 'msedge' : 'chrome', '');
+      return sendJson(res, 200, { ok: true, pid: launchedPid, browser: path.basename(browserExe) });
+    }
+
+    // Serve font file (.ttf/.otf) for exact @font-face live Canvas preview!
+    if (req.method === 'GET' && p === '/api/font-file') {
+      const filePath = url.searchParams.get('path') || '';
+      const ext = path.extname(filePath).toLowerCase();
+      if (!filePath || !['.ttf', '.otf'].includes(ext) || !fs.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Font not found' });
+      }
+      const resolved = path.resolve(filePath).toLowerCase();
+      const allowed = [FONTS_DIR, ASSETS_DIR, 'C:\\Windows\\Fonts'].map((r) => path.resolve(r).toLowerCase());
+      if (!allowed.some((r) => resolved.startsWith(r))) {
+        return sendJson(res, 403, { error: 'Forbidden font path' });
+      }
+      res.writeHead(200, { 'Content-Type': ext === '.otf' ? 'font/otf' : 'font/ttf' });
+      return fs.createReadStream(filePath).pipe(res);
+    }
+
+    // Lightweight image thumbnail preview for picked overlay PNG/JPG/WEBP
+    if (req.method === 'GET' && p === '/api/thumb') {
+      const filePath = url.searchParams.get('path') || '';
+      const ext = path.extname(filePath).toLowerCase();
+      if (!filePath || !['.png', '.jpg', '.jpeg', '.webp'].includes(ext) || !fs.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Not found' });
+      }
+      const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+      res.writeHead(200, { 'Content-Type': mime });
+      return fs.createReadStream(filePath).pipe(res);
+    }
+
+    // Stream video or download exported Excel/CSV (restricted safely!)
+    if (req.method === 'GET' && p === '/api/file') {
+      const filePath = url.searchParams.get('path') || '';
+      if (!isAllowedMediaPath(filePath)) {
+        return sendJson(res, 403, { error: 'Không được phép truy cập đường dẫn này.' });
+      }
+      const stat = fs.statSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime = ext === '.mp4' ? 'video/mp4'
+        : ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : ext === '.csv' ? 'text/csv; charset=utf-8'
+            : ext === '.png' ? 'image/png'
+              : 'application/octet-stream';
+      const headers = { 'Content-Type': mime };
+      if (url.searchParams.get('dl') === '1') {
+        headers['Content-Disposition'] = `attachment; filename="${path.basename(filePath)}"`;
+      }
+      const range = req.headers.range;
+      if (range && ext === '.mp4') {
+        const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(startStr, 10) || 0;
+        const end = endStr ? parseInt(endStr, 10) : stat.size - 1;
+        res.writeHead(206, {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+        });
+        return fs.createReadStream(filePath, { start, end }).pipe(res);
+      }
+      res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+      return fs.createReadStream(filePath).pipe(res);
+    }
+
+    sendJson(res, 404, { error: 'API not found' });
+  } catch (err) {
+    sendJson(res, 500, { error: err?.message || String(err) });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`\n================================================`);
+  console.log(`  Reel Studio đang chạy tại:`);
+  console.log(`  http://127.0.0.1:${PORT}`);
+  console.log(`  (Giữ cửa sổ này mở trong lúc dùng tool)`);
+  console.log(`================================================\n`);
+});

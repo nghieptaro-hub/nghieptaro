@@ -1,0 +1,18 @@
+{
+  "version": "1.1.0",
+  "note": "Tự bóc link gốc Facebook (l.facebook.com / flx/warn), sửa lỗi timeout 30s TTC Studio, ảnh thu nhỏ video, lọc/xóa lịch sử Auto, nút + Tạo dự án, báo cáo Check Page trong tab Đăng FB và tích hợp nút cập nhật từ GitHub.",
+  "files": [
+    "server.mjs",
+    "downloader.mjs",
+    "scraper.mjs",
+    "renderer.mjs",
+    "subtitles.mjs",
+    "exporter.mjs",
+    "ttc_publisher.mjs",
+    "fb_comments.mjs",
+    "fb_poster_bridge.mjs",
+    "ui/index.html",
+    "Start_ReelStudio.bat",
+    "fb-reel-poster/post_reels.mjs"
+  ]
+}
