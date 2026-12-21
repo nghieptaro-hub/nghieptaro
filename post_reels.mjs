@@ -1,0 +1,869 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { parse } from 'csv-parse/sync';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CONFIG_FILE = path.join(__dirname, 'config.json');
+const ACCOUNTS_FILE = path.join(__dirname, 'accounts.json');
+
+// ---- CLI args ----
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) continue;
+    const key = a.slice(2);
+    const next = argv[i + 1];
+    if (!next || next.startsWith('--')) {
+      args[key] = true;
+    } else {
+      args[key] = next;
+      i++;
+    }
+  }
+  return args;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const PROFILE_NAME = args.profile ? String(args.profile).trim() : '';
+if (PROFILE_NAME && !/^[a-zA-Z0-9_-]+$/.test(PROFILE_NAME)) {
+  console.error(`Tên --profile không hợp lệ: "${PROFILE_NAME}". Chỉ dùng chữ, số, _, -`);
+  process.exit(1);
+}
+
+const baseConfig = fs.existsSync(CONFIG_FILE)
+  ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+  : {};
+const accountsList = fs.existsSync(ACCOUNTS_FILE)
+  ? JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))
+  : [];
+const accountEntry = PROFILE_NAME
+  ? (Array.isArray(accountsList) ? accountsList.find((a) => a.name === PROFILE_NAME) : accountsList[PROFILE_NAME]) || {}
+  : {};
+const fileConfig = { ...baseConfig, ...accountEntry };
+
+const PROFILE_DIR = accountEntry.profileDir
+  ? path.resolve(__dirname, accountEntry.profileDir)
+  : (PROFILE_NAME ? path.join(__dirname, 'profiles', PROFILE_NAME) : path.join(__dirname, 'chrome-profile'));
+const STATE_FILE = accountEntry.stateFile
+  ? path.resolve(__dirname, accountEntry.stateFile)
+  : (PROFILE_NAME ? path.join(__dirname, 'states', `${PROFILE_NAME}.json`) : path.join(__dirname, 'state.json'));
+const LOGS_DIR = PROFILE_NAME
+  ? path.join(__dirname, 'logs', PROFILE_NAME)
+  : path.join(__dirname, 'logs');
+const RUN_LOG_FILE = path.join(LOGS_DIR, 'run.log');
+
+fs.mkdirSync(path.dirname(PROFILE_DIR), { recursive: true });
+fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+fs.mkdirSync(LOGS_DIR, { recursive: true });
+
+const SHEET_SOURCE = args.sheet || fileConfig.sheet || '';
+const START_ROW = Number(args.start || fileConfig.startRow || 4);
+const END_ROW = args.end ? Number(args.end) : (fileConfig.endRow ? Number(fileConfig.endRow) : Infinity);
+const LIMIT = args.limit ? Number(args.limit) : Infinity;
+const DELAY_SEC = Number(args.delay || fileConfig.delaySeconds || 60);
+const INITIAL_DELAY_SEC = Number(args['initial-delay'] || fileConfig.initialDelaySeconds || 0);
+const COMMENT_PREFIX = fileConfig.commentPrefix ?? 'NEXT PART :';
+const DRY_RUN = Boolean(args['dry-run']);
+const LOGIN_ONLY = Boolean(args.login);
+const EXTENSIONS_ONLY = Boolean(args.extensions);
+const HEADLESS = Boolean(args.headless); // keep false for Facebook
+const NOTIF_TIMEOUT_SEC = Number(args['notif-timeout'] || fileConfig.notifTimeoutSeconds || 240);
+const RAW_PROXY = args.proxy !== undefined ? String(args.proxy).trim() : String(fileConfig.proxy || '').trim();
+const SKIP_UNAVAILABLE = args['skip-unavailable'] !== undefined
+  ? Boolean(args['skip-unavailable'])
+  : (fileConfig.skipUnavailable ?? true);
+const CONTINUE_ON_ERROR = args['continue-on-error'] !== undefined
+  ? Boolean(args['continue-on-error'])
+  : Boolean(fileConfig.continueOnError);
+const RETRY_SKIPPED = Boolean(args['retry-skipped']);
+
+class SkipRowError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'SkipRowError';
+  }
+}
+
+function parseProxyConfig(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  // Format: host:port:user:pass
+  const parts = s.split(':');
+  if (!/^[a-zA-Z0-9+.-]+:\/\//.test(s) && parts.length === 4) {
+    const [host, port, username, password] = parts;
+    if (!host || !/^\d+$/.test(port)) throw new Error(`Proxy không hợp lệ (host:port:user:pass): "${host}:${port}"`);
+    return { server: `http://${host}:${port}`, username, password };
+  }
+
+  // Format: host:port
+  if (!/^[a-zA-Z0-9+.-]+:\/\//.test(s) && parts.length === 2) {
+    const [host, port] = parts;
+    if (!host || !/^\d+$/.test(port)) throw new Error(`Proxy không hợp lệ (host:port): "${s}"`);
+    return { server: `http://${host}:${port}` };
+  }
+
+  // Format: http(s)://[user:pass@]host:port or socks5://[user:pass@]host:port
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error('Định dạng proxy không hợp lệ. Hỗ trợ: http://ip:port, socks5://ip:port, http://user:pass@ip:port, ip:port:user:pass');
+  }
+  const proto = u.protocol.toLowerCase();
+  if (!['http:', 'https:', 'socks5:', 'socks4:'].includes(proto)) {
+    throw new Error(`Giao thức proxy không hỗ trợ: ${proto}`);
+  }
+  if (!u.hostname || !u.port) {
+    throw new Error('Proxy cần đầy đủ host và port.');
+  }
+  const cfg = { server: `${proto}//${u.hostname}:${u.port}` };
+  if (u.username) cfg.username = decodeURIComponent(u.username);
+  if (u.password) cfg.password = decodeURIComponent(u.password);
+  return cfg;
+}
+
+function formatProxyMasked(proxyCfg) {
+  if (!proxyCfg) return 'Kết nối trực tiếp (không proxy)';
+  return proxyCfg.username ? `${proxyCfg.server} (có xác thực)` : proxyCfg.server;
+}
+
+function log(msg) {
+  const ts = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+  const prefix = PROFILE_NAME ? `[${ts}][${PROFILE_NAME}]` : `[${ts}]`;
+  const line = `${prefix} ${msg}`;
+  console.log(line);
+  try {
+    fs.appendFileSync(RUN_LOG_FILE, `${line}\n`, 'utf8');
+  } catch {
+    // ignore log write failure
+  }
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function askEnter(promptText) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => rl.question(promptText, () => { rl.close(); resolve(); }));
+}
+
+function loadState() {
+  if (!fs.existsSync(STATE_FILE)) return { rows: {} };
+  try {
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+  } catch {
+    return { rows: {} };
+  }
+}
+
+function saveState(state) {
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+}
+
+function toCsvExportUrl(sheetUrl) {
+  const m = sheetUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (!m) throw new Error(`Không nhận diện được ID Google Sheet từ URL: ${sheetUrl}`);
+  const id = m[1];
+  const gidMatch = sheetUrl.match(/[?#&]gid=(\d+)/);
+  const gid = gidMatch ? gidMatch[1] : '0';
+  return `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=${gid}`;
+}
+
+async function loadSheetRows(source) {
+  if (!source) {
+    throw new Error('Chưa cấu hình URL Google Sheet hoặc file CSV (--sheet <url|path> hoặc trong config.json).');
+  }
+  let csvText;
+  if (/^https?:\/\//i.test(source)) {
+    const csvUrl = source.includes('/export?') ? source : toCsvExportUrl(source);
+    log(`Đang tải dữ liệu trang tính...`);
+    const res = await fetch(csvUrl, { redirect: 'follow' });
+    if (!res.ok) {
+      throw new Error(`Không tải được trang tính (HTTP ${res.status}). Hãy đảm bảo link đúng và đã bật quyền xem "Bất kỳ ai có đường liên kết".`);
+    }
+    csvText = await res.text();
+  } else {
+    const fullPath = path.resolve(source);
+    if (!fs.existsSync(fullPath)) throw new Error(`Không tìm thấy file CSV: ${fullPath}`);
+    csvText = fs.readFileSync(fullPath, 'utf8');
+  }
+
+  // Row 1 (index 0) is intentionally IGNORED (contains sheet title / sensitive info).
+  // Row 2 (index 1) is the header row: ID, Page, Link File, Conten, Chap
+  const records = parse(csvText, {
+    bom: true,
+    relax_column_count: true,
+    skip_empty_lines: false,
+  });
+
+  if (records.length < 3) {
+    throw new Error(`Trang tính chỉ có ${records.length} dòng, không đủ dữ liệu.`);
+  }
+
+  const headers = records[1].map((h) => String(h || '').trim().toLowerCase());
+  const findCol = (candidates, fallbackIdx) => {
+    const idx = headers.findIndex((h) => candidates.some((c) => h.includes(c)));
+    return idx >= 0 ? idx : fallbackIdx;
+  };
+
+  const colId = findCol(['id'], 0);
+  const colPage = findCol(['page'], 1);
+  const colFile = findCol(['link file', 'file', 'video'], 2);
+  const colContent = findCol(['conten', 'content', 'caption'], 3);
+  const colChap = findCol(['chap', 'link chap', 'comment'], 4);
+
+  const rows = [];
+  for (let i = 2; i < records.length; i++) {
+    const r = records[i];
+    const rowNum = i + 1; // 1-based spreadsheet row number
+    const id = String(r[colId] ?? '').trim();
+    const pageUrl = String(r[colPage] ?? '').trim();
+    const linkFile = String(r[colFile] ?? '').trim();
+    const content = String(r[colContent] ?? '').replace(/\r\n/g, '\n').trim();
+    const chapUrl = String(r[colChap] ?? '').trim();
+
+    if (!pageUrl && !linkFile && !content && !chapUrl) continue;
+    rows.push({ rowNum, id, pageUrl, linkFile, content, chapUrl });
+  }
+  return rows;
+}
+
+async function checkForBlockOrLogin(page) {
+  const url = page.url();
+  if (/facebook\.com\/(login|checkpoint|recover|two_step_verification)/i.test(url)) {
+    return `Phát hiện trang đăng nhập/checkpoint/xác minh (${url}). Vui lòng tự hoàn tất trên cửa sổ Chrome.`;
+  }
+  const hasCaptcha = await page.locator('iframe[src*="captcha"], iframe[src*="recaptcha"], text=/verify you are human|xác nhận bạn là người/i').first().isVisible().catch(() => false);
+  if (hasCaptcha) {
+    return 'Phát hiện CAPTCHA / xác minh bảo mật. Vui lòng tự hoàn tất trên cửa sổ Chrome.';
+  }
+  return null;
+}
+
+async function waitForUserIfBlocked(page) {
+  const issue = await checkForBlockOrLogin(page);
+  if (!issue) return;
+  log(`⚠️ TẠM DỪNG: ${issue}`);
+  await askEnter('Sau khi bạn xử lý xong trong cửa sổ Chrome, nhấn Enter để tiếp tục... ');
+}
+
+async function dismissOptionalPopups(page) {
+  // Handle "Speak with people directly" -> "Not now"
+  const notNowBtn = page.getByRole('button', { name: /^(Not now|Lúc khác|Để sau)$/i }).first();
+  if (await notNowBtn.isVisible().catch(() => false)) {
+    log('Đóng popup gợi ý ("Not now")...');
+    await notNowBtn.click().catch(() => {});
+    await sleep(1000);
+  }
+}
+
+async function switchIntoPageIfNeeded(page) {
+  // Look for "Switch Now" / "Switch" button inside main page area
+  const switchBtn = page.getByRole('button', { name: /^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i }).first();
+  if (await switchBtn.isVisible().catch(() => false)) {
+    log('Đang chuyển sang quản lý Page ("Switch Now")...');
+    await switchBtn.click();
+    // Wait for page switch reload / UI transition
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+    await sleep(4000);
+    // Sometimes a confirmation button appears inside a modal
+    const confirmSwitch = page.getByRole('dialog').getByRole('button', { name: /^(Switch|Chuyển)$/i }).first();
+    if (await confirmSwitch.isVisible().catch(() => false)) {
+      await confirmSwitch.click();
+      await sleep(4000);
+    }
+    await waitForUserIfBlocked(page);
+  }
+}
+
+async function openCreatePostAndAttachVideo(page, videoPath) {
+  const composerTrigger = page.locator(
+    '[role="button"]:has-text("What\'s on your mind"), [role="button"]:has-text("Bạn đang nghĩ gì")'
+  ).first();
+
+  await composerTrigger.waitFor({ state: 'visible', timeout: 25000 });
+  await composerTrigger.click();
+
+  // Facebook uses either a modal dialog (Flow A) OR a full-page Create post / Create reel composer (Flow B/C).
+  const dialog = page.getByRole('dialog').filter({
+    hasText: /Create post|Tạo bài viết/i,
+  }).first();
+  const fullPageHeading = page.getByText(/^(Create post|Create reel|Tạo bài viết|Tạo thước phim)$/i).first();
+  const fullPageMedia = page.getByText(/Add photos or videos|Thêm ảnh hoặc video/i).first();
+
+  let scope = dialog;
+  let mode = 'create-post';
+  const openDeadline = Date.now() + 20000;
+  let opened = false;
+  while (Date.now() < openDeadline) {
+    if (await dialog.isVisible().catch(() => false)) {
+      scope = dialog;
+      mode = 'create-post';
+      opened = true;
+      break;
+    }
+    if (
+      (await fullPageHeading.isVisible().catch(() => false))
+      && (
+        (await fullPageMedia.isVisible().catch(() => false))
+        || (await page.locator('input[type="file"]').count()) > 0
+      )
+    ) {
+      log('Phát hiện giao diện toàn màn hình "Create post" (Flow C).');
+      scope = page;
+      mode = 'create-reel';
+      opened = true;
+      break;
+    }
+    await sleep(500);
+  }
+  if (!opened) {
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+  }
+  await sleep(1000);
+
+  log(`Đang đính kèm video: ${path.basename(videoPath)}`);
+  // Prefer direct file input inside scope if available, otherwise click Photo/video button
+  const fileInput = scope.locator('input[type="file"]').first();
+  if ((await fileInput.count()) > 0) {
+    await fileInput.setInputFiles(videoPath);
+  } else {
+    const mediaBtn = scope.locator(
+      '[aria-label*="Photo/video" i], [aria-label*="Ảnh/video" i], [aria-label*="Add photo" i], [role="button"]:has-text("Photo/video"), [role="button"]:has-text("Add photos or videos"), [role="button"]:has-text("Thêm ảnh hoặc video")'
+    ).first();
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 15000 }),
+      mediaBtn.click(),
+    ]);
+    await chooser.setFiles(videoPath);
+  }
+
+  // Wait for upload progress to hit 100% (Flow A: Create post dialog)
+  // OR automatic redirect / ready state on full-page "Create reel" / "Create post" composer (Flow B/C).
+  log('Đang chờ video tải lên 100%...');
+  const deadline = Date.now() + 180000; // 3 minutes max
+
+  while (Date.now() < deadline) {
+    // Check Flow B/C: full-page "Create reel" or "Create post" composer
+    const fpHeading = page.getByText(/^(Create reel|Tạo thước phim|Create post|Tạo bài viết)$/i).first();
+    const describeBox = page.locator(
+      '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
+    ).first();
+    const directPostBtn = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i }).first();
+    const inDialog = await dialog.isVisible().catch(() => false);
+    if (
+      !inDialog
+      && (await fpHeading.isVisible().catch(() => false))
+      && (await describeBox.isVisible().catch(() => false))
+    ) {
+      const postReady = (await directPostBtn.isVisible().catch(() => false))
+        && !(await directPostBtn.isDisabled().catch(() => true));
+      const mediaUploaded = await page.getByText(/Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish/i).first().isVisible().catch(() => false);
+      if (postReady || mediaUploaded) {
+        log(`Phát hiện giao diện toàn màn hình (${mode === 'create-reel' ? 'Flow B/C' : 'Flow B'}) — video đã sẵn sàng.`);
+        mode = 'create-reel';
+        scope = page;
+        await sleep(1000);
+        break;
+      }
+    }
+
+    // Check Flow A: Create post modal dialog
+    if (inDialog) {
+      const reached100 = await dialog.locator('text=/\\b100%\\b/').first().isVisible().catch(() => false);
+      const nextBtn = dialog.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+      const nextEnabled = (await nextBtn.isVisible().catch(() => false))
+        && !(await nextBtn.isDisabled().catch(() => true));
+
+      if (reached100 && nextEnabled) {
+        log('Video đã tải lên 100% (Flow A: Create post).');
+        break;
+      }
+      const stillUploading = await dialog.locator('text=/\\b\\d{1,2}%\\b/').first().isVisible().catch(() => false);
+      if (!stillUploading && nextEnabled && (await dialog.locator('video').count()) > 0) {
+        await sleep(3000);
+        break;
+      }
+    }
+    await sleep(2000);
+  }
+
+  return { mode, scope };
+}
+
+async function pasteCaption(page, composer, caption) {
+  if (!caption) return;
+  log(`Đang dán nội dung caption (${caption.length} ký tự)...`);
+  const textbox = composer.scope.locator(
+    '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
+  ).first();
+  await textbox.waitFor({ state: 'visible', timeout: 15000 });
+  await textbox.click();
+  await sleep(300);
+
+  // Use insertText so multiline captions paste cleanly without triggering shortcuts
+  const lines = caption.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].length > 0) {
+      await page.keyboard.insertText(lines[i]);
+    }
+    if (i < lines.length - 1) {
+      await page.keyboard.press('Enter');
+    }
+  }
+  await sleep(800);
+}
+
+async function submitReelPost(page, composer) {
+  const postBtnLocator = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i }).first();
+
+  if (composer.mode === 'create-reel') {
+    log('Giao diện Create reel — chờ nút Post sẵn sàng...');
+    await postBtnLocator.waitFor({ state: 'visible', timeout: 30000 });
+    for (let i = 0; i < 60; i++) {
+      if (!(await postBtnLocator.isDisabled().catch(() => true))) break;
+      await sleep(1000);
+    }
+    log('Bấm Post để đăng Reel...');
+    await postBtnLocator.click();
+  } else {
+    const nextBtn = composer.scope.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+    await nextBtn.waitFor({ state: 'visible', timeout: 30000 });
+    for (let i = 0; i < 30; i++) {
+      if (!(await nextBtn.isDisabled().catch(() => true))) break;
+      await sleep(1000);
+    }
+    log('Bấm Next → chuyển sang bước chỉnh sửa / Reel settings...');
+    await nextBtn.click();
+    await sleep(2500);
+
+    // Some Pages show an intermediate "Edit reel" screen with another "Next" button before "Post".
+    const anyNextLocator = page.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+    let postBtnReady = false;
+    const deadline = Date.now() + 60000;
+    let extraNextClicks = 0;
+
+    while (Date.now() < deadline) {
+      if (await postBtnLocator.isVisible().catch(() => false)) {
+        if (!(await postBtnLocator.isDisabled().catch(() => true))) {
+          postBtnReady = true;
+          break;
+        }
+      } else if (extraNextClicks < 3 && (await anyNextLocator.isVisible().catch(() => false))) {
+        const disabled = await anyNextLocator.isDisabled().catch(() => true);
+        if (!disabled) {
+          extraNextClicks++;
+          const editVisible = await page.getByText(/Edit reel|Chỉnh sửa thước phim/i).first().isVisible().catch(() => false);
+          log(`Bấm Next (${editVisible ? 'màn hình Edit reel' : `bước trung gian #${extraNextClicks}`})...`);
+          await anyNextLocator.click();
+          await sleep(2500);
+          continue;
+        }
+      }
+      await sleep(1000);
+    }
+
+    if (!postBtnReady) {
+      await postBtnLocator.waitFor({ state: 'visible', timeout: 10000 });
+    }
+
+    log('Bấm Post để đăng Reel...');
+    await postBtnLocator.click();
+  }
+
+  // Wait briefly for optional "Speak with people directly" popup
+  for (let i = 0; i < 10; i++) {
+    await sleep(1000);
+    await dismissOptionalPopups(page);
+    const stillInModal = await page.getByText(/Reel settings|Cài đặt thước phim|Create reel|Tạo thước phim/i).first().isVisible().catch(() => false);
+    if (!stillInModal) break;
+  }
+  log('Đã gửi yêu cầu đăng Reel. Đang chờ Facebook xử lý...');
+}
+
+async function findNotificationsBell(page) {
+  const bannerBell = page.locator('[role="banner"]').locator(
+    '[role="button"][aria-label*="Notifications" i], [role="button"][aria-label*="Thông báo" i], a[aria-label*="Notifications" i], a[aria-label*="Thông báo" i]'
+  ).first();
+  if (await bannerBell.isVisible().catch(() => false)) return bannerBell;
+  const fallbackBell = page.locator(
+    '[role="button"][aria-label*="Notifications" i], [role="button"][aria-label*="Thông báo" i], a[aria-label*="Notifications" i], a[aria-label*="Thông báo" i]'
+  ).first();
+  if (await fallbackBell.isVisible().catch(() => false)) return fallbackBell;
+  return null;
+}
+
+function getReadyReelNotifItems(scope) {
+  return scope.locator('a[href], [role="link"]').filter({
+    hasText: /Your reel is ready to view|ready to view|Thước phim của bạn đã sẵn sàng/i,
+  }).or(scope.locator('a[href*="fb_shorts_video_processed"]'));
+}
+
+async function getReadyReelNotificationLinks(page) {
+  const bell = await findNotificationsBell(page);
+  if (!bell) return [];
+  await bell.click().catch(() => {});
+  await sleep(1500);
+  const items = getReadyReelNotifItems(page);
+  const count = await items.count().catch(() => 0);
+  const hrefs = [];
+  for (let i = 0; i < count; i++) {
+    const h = await items.nth(i).getAttribute('href').catch(() => null);
+    if (h) hrefs.push(h);
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+  return hrefs;
+}
+
+async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  let attempt = 0;
+
+  while (Date.now() < deadline) {
+    attempt++;
+    await dismissOptionalPopups(page);
+
+    // If already navigated to the post insights page for the reel
+    if (/content\/insights|notif_t=fb_shorts_video_processed/i.test(page.url())) {
+      log('Đã mở trang Post insights của Reel.');
+      return true;
+    }
+
+    // Periodically reload the page so Facebook refreshes stale bell notifications
+    if (attempt > 1 && attempt % 8 === 0) {
+      log('Làm mới trang (reload) để cập nhật thông báo mới từ Facebook...');
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await sleep(3500);
+    }
+
+    // 1. Check toast / inline notification link first (newest reel)
+    const toastItems = getReadyReelNotifItems(page);
+    const toastCount = await toastItems.count().catch(() => 0);
+    for (let i = 0; i < toastCount; i++) {
+      const item = toastItems.nth(i);
+      if (!(await item.isVisible().catch(() => false))) continue;
+      const href = await item.getAttribute('href').catch(() => null);
+      if (href && seenHrefs.has(href)) continue;
+      log('Thấy thông báo "Your reel is ready to view" → tự động mở Reel...');
+      await item.click();
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      await sleep(4000);
+      return true;
+    }
+
+    // 2. Periodically open Notifications bell (supports "Notifications, 1 unread"!)
+    if (attempt === 1 || attempt % 2 === 0) {
+      const bell = await findNotificationsBell(page);
+      if (bell) {
+        const bellLabel = await bell.getAttribute('aria-label').catch(() => '');
+        if (attempt === 1 || attempt % 6 === 0) {
+          log(`Đang kiểm tra chuông thông báo (${bellLabel || 'Notifications'})...`);
+        }
+        await bell.click().catch(() => {});
+        await sleep(1800);
+
+        const notifItems = getReadyReelNotifItems(page);
+        const count = await notifItems.count().catch(() => 0);
+        for (let i = 0; i < count; i++) {
+          const item = notifItems.nth(i);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const href = await item.getAttribute('href').catch(() => null);
+          if (href && seenHrefs.has(href)) continue;
+          log('Thấy thông báo MỚI trong chuông Notifications → tự động mở Reel...');
+          await item.click();
+          await page.waitForLoadState('domcontentloaded').catch(() => {});
+          await sleep(4000);
+          return true;
+        }
+        // Close dropdown before next poll
+        await page.keyboard.press('Escape').catch(() => {});
+      } else if (attempt === 1 || attempt % 6 === 0) {
+        log('⚠️ Chưa tìm thấy nút chuông Notifications trên thanh menu.');
+      }
+    }
+
+    await sleep(5000);
+  }
+
+  return false;
+}
+
+async function commentChapLink(page, chapUrl) {
+  if (!chapUrl) {
+    log('Dòng này không có link Chap, bỏ qua bước bình luận.');
+    return false;
+  }
+
+  // Wait for Post insights / reel comment box
+  const commentBox = page.locator(
+    '[contenteditable="true"][role="textbox"][aria-label*="Comment" i], [contenteditable="true"][role="textbox"][aria-label*="Bình luận" i], [contenteditable="true"][role="textbox"]'
+  ).first();
+
+  await commentBox.waitFor({ state: 'visible', timeout: 30000 });
+  await commentBox.click();
+  await sleep(500);
+
+  log('Đang nhập bình luận NEXT PART...');
+  await page.keyboard.insertText(COMMENT_PREFIX);
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.insertText(chapUrl);
+  await sleep(1000);
+  await page.keyboard.press('Enter');
+
+  // Wait until comment appears / stops showing "Posting..."
+  await sleep(5000);
+  const posted = await page.locator(`text=/${chapUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 32)}/i`).first().isVisible().catch(() => false);
+  if (posted) {
+    log('Đã bình luận link Chap thành công.');
+  } else {
+    log('Đã gửi bình luận (chờ thêm 4s để Facebook hoàn tất preview)...');
+    await sleep(4000);
+  }
+  return true;
+}
+
+async function processRow(page, row) {
+  log(`\n========== DÒNG ${row.rowNum} (ID: ${row.id || '-'}) ==========`);
+  if (!/^https?:\/\/(www\.)?facebook\.com\//i.test(row.pageUrl)) {
+    throw new SkipRowError(`URL Page không hợp lệ: "${row.pageUrl}"`);
+  }
+  if (!row.linkFile || !fs.existsSync(row.linkFile)) {
+    throw new SkipRowError(`Không tìm thấy file video trên máy: "${row.linkFile}"`);
+  }
+
+  log(`Mở Page: ${row.pageUrl}`);
+  await page.goto(row.pageUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  await sleep(3500);
+  await waitForUserIfBlocked(page);
+
+  const unavailable = await page.locator(
+    'text=/This content isn\'t available right now|Nội dung này hiện không khả dụng|This page isn\'t available/i'
+  ).first().isVisible().catch(() => false);
+  if (unavailable) {
+    throw new SkipRowError(`Page không khả dụng ("This content isn't available right now"): ${row.pageUrl}`);
+  }
+
+  await switchIntoPageIfNeeded(page);
+
+  const seenNotifs = new Set(await getReadyReelNotificationLinks(page));
+  const composer = await openCreatePostAndAttachVideo(page, row.linkFile);
+  await pasteCaption(page, composer, row.content);
+  await submitReelPost(page, composer);
+
+  const opened = await waitAndOpenReadyReel(page, NOTIF_TIMEOUT_SEC, seenNotifs);
+  if (!opened) {
+    throw new Error(`Hết ${NOTIF_TIMEOUT_SEC}s vẫn chưa thấy thông báo "Your reel is ready to view". Reel có thể vẫn đang xử lý.`);
+  }
+
+  await commentChapLink(page, row.chapUrl);
+}
+
+async function main() {
+  const proxyCfg = parseProxyConfig(RAW_PROXY);
+  const launchOpts = {
+    channel: 'chrome',
+    headless: false,
+    viewport: null,
+    // Keep user-installed extensions (Chrome Web Store or Load unpacked) enabled!
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--start-maximized'],
+    ...(proxyCfg ? { proxy: proxyCfg } : {}),
+  };
+
+  if (LOGIN_ONLY) {
+    log(`Mở Chrome profile riêng (${PROFILE_NAME || 'mặc định'}) để đăng nhập Facebook: ${PROFILE_DIR}`);
+    log(`Proxy: ${formatProxyMasked(proxyCfg)}`);
+    const context = await chromium.launchPersistentContext(PROFILE_DIR, launchOpts);
+    const page = context.pages()[0] || await context.newPage();
+    await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded' });
+    await askEnter(`Hãy đăng nhập Facebook cho "${PROFILE_NAME || 'via 1'}" trong cửa sổ Chrome, sau đó nhấn Enter để lưu phiên và thoát... `);
+    await context.close();
+    log('Đã lưu phiên đăng nhập.');
+    return;
+  }
+
+  if (EXTENSIONS_ONLY) {
+    const extUrls = Array.isArray(baseConfig.extensionUrls)
+      ? baseConfig.extensionUrls.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
+      : [];
+    const localExtPath = String(baseConfig.localExtensionPath || '').trim();
+    log(`Mở Chrome profile "${PROFILE_NAME || 'mặc định'}" để cài/quản lý tiện ích mở rộng...`);
+    log(`Proxy: ${formatProxyMasked(proxyCfg)}`);
+    const context = await chromium.launchPersistentContext(PROFILE_DIR, launchOpts);
+    const firstPage = context.pages()[0] || await context.newPage();
+    await firstPage.goto('chrome://extensions', { waitUntil: 'domcontentloaded' }).catch(() => {});
+    await sleep(1200);
+
+    // Automatically turn ON Developer mode so "Load unpacked" is immediately visible!
+    const devState = await firstPage.evaluate(() => {
+      const mgr = document.querySelector('extensions-manager');
+      const tb = mgr?.shadowRoot?.querySelector('extensions-toolbar');
+      const tog = tb?.shadowRoot?.querySelector('#devMode');
+      if (tog && !tog.checked) {
+        tog.click();
+        return 'TURNED_ON';
+      }
+      return tog ? 'ALREADY_ON' : 'NOT_FOUND';
+    }).catch(() => 'ERR');
+    if (devState === 'TURNED_ON' || devState === 'ALREADY_ON') {
+      log('Đã bật sẵn Developer mode (Chế độ nhà phát triển) → nút "Load unpacked" đã hiện trên màn hình.');
+    }
+
+    if (localExtPath) {
+      log(`Thư mục tiện ích trên máy (đã chép sẵn vào clipboard): ${localExtPath}`);
+      log('👉 Chỉ cần bấm "Load unpacked" → dán (Ctrl+V) → Enter → Select Folder.');
+    }
+
+    for (const u of extUrls) {
+      const tab = await context.newPage();
+      await tab.goto(u, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    }
+    await askEnter(
+      `Hãy hoàn tất cài tiện ích trong Chrome của "${PROFILE_NAME || 'via 1'}", xong nhấn Enter để lưu và đóng... `
+    );
+    await context.close().catch(() => {});
+    log('Đã đóng cửa sổ tiện ích và lưu vào profile.');
+    return;
+  }
+
+  const allRows = await loadSheetRows(SHEET_SOURCE);
+  const state = loadState();
+
+  const targetRows = allRows.filter((r) => r.rowNum >= START_ROW && r.rowNum <= END_ROW);
+  log(`Tổng dòng dữ liệu đọc được (từ dòng 3 trở đi): ${allRows.length}`);
+  log(`Dòng trong phạm vi xử lý (${START_ROW} → ${END_ROW === Infinity ? 'hết' : END_ROW}): ${targetRows.length}`);
+
+  if (DRY_RUN) {
+    let missingFiles = 0;
+    for (const r of targetRows) {
+      const done = state.rows[String(r.rowNum)]?.status === 'done';
+      const exists = r.linkFile ? fs.existsSync(r.linkFile) : false;
+      if (!exists) missingFiles++;
+      console.log(
+        `  Dòng ${String(r.rowNum).padStart(3)} | ${done ? 'ĐÃ XONG' : 'CHỜ    '} | file:${exists ? 'OK  ' : 'THIẾU'} | page:${r.pageUrl ? 'OK' : 'THIẾU'} | caption:${r.content.length} ký tự | chap:${r.chapUrl ? 'OK' : 'THIẾU'}`
+      );
+    }
+    log(`Kiểm tra xong (dry-run). Số file video thiếu: ${missingFiles}`);
+    return;
+  }
+
+  if (INITIAL_DELAY_SEC > 0) {
+    log(`Chờ khởi động lệch giờ ${INITIAL_DELAY_SEC}s để tránh nghẽn mạng/CPU...`);
+    await sleep(INITIAL_DELAY_SEC * 1000);
+  }
+
+  log(`Đang mở Chrome profile: ${PROFILE_DIR}`);
+  log(`Proxy: ${formatProxyMasked(proxyCfg)}`);
+  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+    ...launchOpts,
+    headless: HEADLESS,
+  });
+  const page = context.pages()[0] || await context.newPage();
+
+  // Initial login check
+  await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+  await sleep(2500);
+  await waitForUserIfBlocked(page);
+
+  let processedCount = 0;
+  let skippedCount = 0;
+  try {
+    for (const row of targetRows) {
+      const key = String(row.rowNum);
+      const prevStatus = state.rows[key]?.status;
+      if (prevStatus === 'done') {
+        log(`Bỏ qua dòng ${row.rowNum} (đã hoàn tất trước đó).`);
+        continue;
+      }
+      if (prevStatus === 'skipped' && !RETRY_SKIPPED) {
+        log(`Bỏ qua dòng ${row.rowNum} (đã đánh dấu bỏ qua trước đó; dùng --retry-skipped để thử lại).`);
+        continue;
+      }
+      if (processedCount >= LIMIT) {
+        log(`Đã đạt giới hạn --limit ${LIMIT}, dừng lại.`);
+        break;
+      }
+
+      try {
+        await processRow(page, row);
+        state.rows[key] = {
+          status: 'done',
+          id: row.id,
+          pageUrl: row.pageUrl,
+          finishedAt: new Date().toISOString(),
+        };
+        saveState(state);
+        processedCount++;
+        log(`✅ Hoàn tất dòng ${row.rowNum} (${processedCount}${LIMIT === Infinity ? '' : `/${LIMIT}`}).`);
+
+        const hasMore = processedCount < LIMIT && targetRows.some((r) => {
+          if (r.rowNum <= row.rowNum) return false;
+          const st = state.rows[String(r.rowNum)]?.status;
+          return st !== 'done' && (RETRY_SKIPPED || st !== 'skipped');
+        });
+        if (hasMore && DELAY_SEC > 0) {
+          log(`Nghỉ ${DELAY_SEC}s trước khi đăng bài tiếp theo...`);
+          await sleep(DELAY_SEC * 1000);
+        }
+      } catch (err) {
+        const msg = err?.message || String(err);
+        const isSkip = err?.name === 'SkipRowError';
+        if (isSkip && SKIP_UNAVAILABLE) {
+          skippedCount++;
+          log(`⏭️ Bỏ qua dòng ${row.rowNum}: ${msg}`);
+          state.rows[key] = {
+            status: 'skipped',
+            id: row.id,
+            pageUrl: row.pageUrl,
+            reason: msg,
+            skippedAt: new Date().toISOString(),
+          };
+          saveState(state);
+          await sleep(2000);
+          continue;
+        }
+
+        log(`❌ Lỗi tại dòng ${row.rowNum}: ${msg}`);
+        const shotPath = path.join(LOGS_DIR, `error_row_${row.rowNum}_${Date.now()}.png`);
+        await page.screenshot({ path: shotPath, fullPage: true }).catch(() => {});
+        log(`Đã chụp màn hình lỗi: ${shotPath}`);
+
+        state.rows[key] = {
+          status: CONTINUE_ON_ERROR ? 'skipped' : 'error',
+          id: row.id,
+          pageUrl: row.pageUrl,
+          error: msg,
+          screenshot: shotPath,
+          failedAt: new Date().toISOString(),
+        };
+        saveState(state);
+
+        if (CONTINUE_ON_ERROR) {
+          skippedCount++;
+          log(`⏭️ Tự bỏ qua dòng lỗi ${row.rowNum} và chuyển sang dòng kế tiếp...`);
+          await sleep(3000);
+          continue;
+        }
+
+        // Stop on unexpected error so user can verify before continuing
+        log('Dừng an toàn để bạn kiểm tra dòng lỗi.');
+        break;
+      }
+    }
+  } finally {
+    await context.close().catch(() => {});
+  }
+
+  log(`Kết thúc. Đã hoàn tất: ${processedCount} | Đã bỏ qua: ${skippedCount}`);
+}
+
+main().catch((err) => {
+  console.error('Lỗi nghiêm trọng:', err?.message || err);
+  process.exit(1);
+});

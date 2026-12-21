@@ -1,0 +1,9 @@
+{
+  "version": "1.2.0",
+  "note": "Hỗ trợ Proxy riêng, Tiện ích mở rộng trên máy (tự bật Developer mode), và tự động cập nhật từ GitHub.",
+  "files": [
+    "post_reels.mjs",
+    "server.mjs",
+    "ui/index.html"
+  ]
+}

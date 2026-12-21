@@ -1,0 +1,1088 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FB Reel Poster — Quản lý đăng bài tự động</title>
+  <style>
+    :root {
+      --bg: #f3f5f8;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #1877f2;
+      --primary-hover: #1464cc;
+      --success: #059669;
+      --success-bg: #ecfdf5;
+      --warn: #d97706;
+      --warn-bg: #fffbeb;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --info-bg: #eff6ff;
+      --radius: 14px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, .06), 0 4px 14px rgba(15, 23, 42, .04);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 20px 32px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 800;
+      font-size: 20px;
+      display: grid;
+      place-items: center;
+      letter-spacing: -1px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin-top: 2px;
+    }
+    .top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .stagger-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .stagger-box input {
+      width: 48px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 3px 6px;
+      text-align: center;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    /* Buttons */
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background .15s, border-color .15s, transform .05s;
+    }
+    button:hover { background: #f8fafc; border-color: #cbd5e1; }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .btn-success { background: var(--success); color: #fff; border-color: var(--success); }
+    .btn-success:hover { background: #047857; border-color: #047857; }
+    .btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .btn-danger:hover { background: #b91c1c; border-color: #b91c1c; }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 8px; }
+    .btn-ghost:hover { background: #f1f5f9; color: var(--text); border-color: transparent; }
+    .btn-sm { padding: 6px 10px; font-size: 12.5px; border-radius: 8px; }
+
+    /* Summary strip */
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .sum-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      box-shadow: var(--shadow);
+    }
+    .sum-card .label { font-size: 12px; color: var(--muted); }
+    .sum-card .val { font-size: 22px; font-weight: 700; margin-top: 2px; }
+    .val.green { color: var(--success); }
+    .val.blue { color: var(--primary); }
+    .val.amber { color: var(--warn); }
+    .val.red { color: var(--danger); }
+
+    /* Account cards grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(370px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color .15s;
+    }
+    .card.is-running { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(24, 119, 242, .12), var(--shadow); }
+    .card.is-disabled { opacity: .72; }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: #e2e8f0;
+      color: #334155;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      text-transform: uppercase;
+    }
+    .card.is-running .avatar { background: var(--info-bg); color: var(--primary); }
+    .name { font-weight: 700; font-size: 15px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 99px;
+    }
+    .badge.run { background: var(--info-bg); color: var(--primary); }
+    .badge.ok { background: var(--success-bg); color: var(--success); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); }
+    .badge.err { background: var(--danger-bg); color: var(--danger); }
+    .badge.idle { background: #f1f5f9; color: var(--muted); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .badge.run .dot { animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+
+    .sheet-line {
+      font-size: 12px;
+      color: var(--muted);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      padding: 7px 10px;
+      border-radius: 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .meta-row span {
+      background: #f8fafc;
+      border: 1px solid #eef2f6;
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+
+    .stats-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      text-align: center;
+    }
+    .stat-pill {
+      border-radius: 9px;
+      padding: 7px 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .stat-pill b { display: block; font-size: 16px; line-height: 1.2; }
+    .stat-pill.done { background: var(--success-bg); color: var(--success); }
+    .stat-pill.skip { background: var(--warn-bg); color: var(--warn); }
+    .stat-pill.err { background: var(--danger-bg); color: var(--danger); }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid #f1f5f9;
+      padding-top: 8px;
+      margin-top: -2px;
+      font-size: 12px;
+    }
+
+    /* Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #cbd5e1;
+      border-radius: 99px;
+      cursor: pointer;
+      transition: .18s;
+    }
+    .slider:before {
+      content: "";
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      left: 3px;
+      top: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: .18s;
+    }
+    .switch input:checked + .slider { background: var(--primary); }
+    .switch input:checked + .slider:before { transform: translateX(16px); }
+
+    /* Log viewer */
+    .log-panel {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .log-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 16px;
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+    }
+    .log-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .log-tab {
+      background: transparent;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 7px;
+    }
+    .log-tab:hover { background: #334155; color: #fff; border-color: #475569; }
+    .log-tab.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .log-body {
+      height: 300px;
+      overflow-y: auto;
+      padding: 12px 16px;
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .log-line { white-space: pre-wrap; word-break: break-word; }
+    .log-ts { color: #64748b; margin-right: 6px; }
+    .log-tag { color: #60a5fa; font-weight: 700; margin-right: 6px; }
+    .log-line.success { color: #34d399; }
+    .log-line.warn { color: #fbbf24; }
+    .log-line.error { color: #f87171; }
+    .log-empty { color: #64748b; font-style: italic; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, .45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border-radius: 16px;
+      width: 100%;
+      max-width: 520px;
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 20px 22px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, .25);
+    }
+    .modal.wide { max-width: 960px; }
+    .modal h2 { margin: 0 0 14px; font-size: 17px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+    .field input[type="text"], .field input[type="number"], .field input[type="url"] {
+      width: 100%;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 8px 11px;
+      font-size: 13.5px;
+      font-family: inherit;
+    }
+    .field input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(24, 119, 242, .12); }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .shot-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, .25);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: .2s;
+      z-index: 60;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { background: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">fb</div>
+        <div>
+          <h1>FB Reel Poster</h1>
+          <div class="sub">Đăng Reel từ Google Sheet &amp; bình luận link Chap tự động (đa tài khoản)</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="stagger-box" title="Khoảng lệch khởi động giữa các nick khi chạy song song">
+          Lệch giờ <input id="staggerSec" type="number" min="0" max="300" value="15" /> giây
+        </div>
+        <button class="btn-success" id="btnRunAll">▶ Chạy tất cả</button>
+        <button class="btn-danger" id="btnStopAll">■ Dừng tất cả</button>
+        <button class="btn-primary" id="btnAdd">+ Thêm nick</button>
+        <button id="btnExtensions" title="Lưu link Chrome Web Store & mở cài đặt tiện ích cho các nick">Tiện ích</button>
+        <button id="btnUpdate" title="Kiểm tra & cập nhật tool từ GitHub">Cập nhật</button>
+        <button id="btnFolder" title="Mở thư mục tool">Mở thư mục</button>
+      </div>
+    </header>
+
+    <section class="summary" id="summaryStrip"></section>
+
+    <section class="grid" id="accountsGrid"></section>
+
+    <section class="log-panel">
+      <div class="log-head">
+        <div class="log-tabs" id="logTabs"></div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label style="font-size:12px;color:#cbd5e1;display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="autoScroll" checked /> Tự cuộn
+          </label>
+          <button class="log-tab" id="btnClearLog">Xóa khung log</button>
+        </div>
+      </div>
+      <div class="log-body" id="logBody"></div>
+    </section>
+  </div>
+
+  <!-- Add/Edit Account Modal -->
+  <div class="modal-backdrop" id="editModal">
+    <div class="modal">
+      <h2 id="modalTitle">Cấu hình nick</h2>
+      <form id="editForm">
+        <div class="field">
+          <label>Tên profile (chữ không dấu, số, _, -)</label>
+          <input type="text" id="fName" required placeholder="vd: nick6" />
+        </div>
+        <div class="field">
+          <label>Link Google Sheet</label>
+          <input type="url" id="fSheet" required placeholder="https://docs.google.com/spreadsheets/d/..." />
+        </div>
+        <div class="field">
+          <label>Proxy riêng (tùy chọn — để trống = dùng mạng máy)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="fProxy" placeholder="vd: http://ip:port hoặc ip:port:user:pass hoặc socks5://..." />
+            <button type="button" id="btnTestProxy" style="white-space:nowrap;">Test Proxy</button>
+          </div>
+          <div id="proxyResult" style="font-size:12px;margin-top:4px;color:var(--muted);">
+            Hỗ trợ: <code>http://ip:port</code>, <code>socks5://ip:port</code>, <code>http://user:pass@ip:port</code>, <code>ip:port:user:pass</code>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Bắt đầu từ dòng</label>
+            <input type="number" id="fStartRow" min="3" value="3" />
+          </div>
+          <div class="field">
+            <label>Dòng kết thúc (để trống = hết)</label>
+            <input type="number" id="fEndRow" min="3" placeholder="hết bảng" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Nghỉ giữa bài (giây)</label>
+            <input type="number" id="fDelay" min="0" value="60" />
+          </div>
+          <div class="field">
+            <label>Chờ thông báo Reel (giây)</label>
+            <input type="number" id="fNotif" min="30" value="360" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Dòng chữ trước link Chap</label>
+          <input type="text" id="fPrefix" value="NEXT PART :" />
+        </div>
+        <label class="check-row"><input type="checkbox" id="fSkip" checked /> Tự bỏ qua Page lỗi ("This content isn't available")</label>
+        <label class="check-row"><input type="checkbox" id="fContErr" /> Tự bỏ qua cả lỗi khác và chạy tiếp (cẩn thận khi bật)</label>
+        <label class="check-row"><input type="checkbox" id="fEnabled" checked /> Bật nick này khi bấm "Chạy tất cả"</label>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelEdit">Hủy</button>
+          <button type="submit" class="btn-primary">Lưu cấu hình</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Extensions Modal -->
+  <div class="modal-backdrop" id="extModal">
+    <div class="modal">
+      <h2>Cài đặt tiện ích mở rộng (trên máy hoặc Web Store)</h2>
+
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">1. Tiện ích có sẵn trên máy (không có trên Store)</div>
+        <div class="field" style="margin-bottom:6px;">
+          <label>Thư mục tiện ích đã giải nén (chứa file <code>manifest.json</code>)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="fLocalExt" placeholder="vd: D:\Extensions\my-ext" />
+            <button type="button" id="btnPickExtFolder" style="white-space:nowrap;">Chọn thư mục...</button>
+          </div>
+          <div id="localExtStatus" style="font-size:12px;margin-top:4px;color:var(--muted);">
+            Lưu đường dẫn để tool tự chép sẵn vào clipboard khi mở Chrome.
+          </div>
+        </div>
+        <div style="font-size:12px;color:#334155;line-height:1.5;margin-top:6px;">
+          Khi bấm <b>Mở cho tất cả nick</b> (hoặc nút <b>Tiện ích</b> trên từng nick), tool sẽ:<br />
+          ① Tự mở <code>chrome://extensions</code> &amp; <b>tự bật sẵn Developer mode</b><br />
+          ② Tự chép đường dẫn thư mục vào clipboard<br />
+          ③ Bạn chỉ cần bấm <b>Load unpacked</b> → nhấn <b>Ctrl+V</b> → <b>Enter</b> (làm <b>1 lần duy nhất</b>!)
+        </div>
+      </div>
+
+      <div class="field">
+        <label>2. Tiện ích trên Chrome Web Store (tùy chọn — mỗi dòng 1 link)</label>
+        <textarea id="fExtUrls" rows="3" placeholder="https://chromewebstore.google.com/detail/..." style="width:100%;border:1px solid #cbd5e1;border-radius:9px;padding:8px 11px;font-size:13px;font-family:inherit;resize:vertical;"></textarea>
+      </div>
+      <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-success btn-sm" id="btnOpenExtEnabled">Mở cho nick đang bật</button>
+          <button type="button" class="btn-sm" id="btnOpenExtAll">Mở cho tất cả nick</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btnCloseExt">Đóng</button>
+          <button type="button" class="btn-primary" id="btnSaveExt">Lưu cài đặt</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Modal -->
+  <div class="modal-backdrop" id="updateModal">
+    <div class="modal">
+      <h2>Cập nhật FB Reel Poster</h2>
+      <div id="updateInfo" style="font-size:13.5px;line-height:1.6;color:#334155;margin-bottom:12px;">
+        Đang kiểm tra phiên bản mới từ GitHub...
+      </div>
+      <div style="font-size:12px;color:var(--muted);background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
+        Chỉ cập nhật 3 file code (<code>post_reels.mjs</code>, <code>server.mjs</code>, <code>ui/index.html</code>) và tự sao lưu bản cũ vào thư mục <code>backup/</code>. <b>Giữ nguyên 100%</b> tài khoản, proxy, link Sheet, tiến độ và phiên đăng nhập Facebook!
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btnRecheckUpdate">Kiểm tra lại</button>
+        <button type="button" id="btnCloseUpdate">Đóng</button>
+        <button type="button" class="btn-primary" id="btnApplyUpdate" disabled>Cập nhật ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Screenshot Modal -->
+  <div class="modal-backdrop" id="shotModal">
+    <div class="modal wide">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h2 id="shotTitle" style="margin:0;">Ảnh chụp lỗi gần nhất</h2>
+        <button type="button" id="btnCloseShot">Đóng</button>
+      </div>
+      <img id="shotImg" class="shot-img" alt="Screenshot" />
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let accounts = [];
+    let logs = [];
+    let activeLogFilter = 'ALL';
+    let editingExisting = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    let toastTimer;
+    function toast(msg, isErr = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = 'toast show' + (isErr ? ' err' : '');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function renderSummary() {
+      const totalAcc = accounts.length;
+      const runCount = accounts.filter((a) => a.running).length;
+      const totalDone = accounts.reduce((s, a) => s + a.stats.done, 0);
+      const totalSkip = accounts.reduce((s, a) => s + a.stats.skipped, 0);
+      const totalErr = accounts.reduce((s, a) => s + a.stats.errors, 0);
+
+      $('summaryStrip').innerHTML = `
+        <div class="sum-card"><div class="label">Tổng số nick</div><div class="val">${totalAcc}</div></div>
+        <div class="sum-card"><div class="label">Đang chạy song song</div><div class="val blue">${runCount}</div></div>
+        <div class="sum-card"><div class="label">Bài đã đăng xong</div><div class="val green">${totalDone}</div></div>
+        <div class="sum-card"><div class="label">Page đã bỏ qua</div><div class="val amber">${totalSkip}</div></div>
+        <div class="sum-card"><div class="label">Dòng đang lỗi</div><div class="val red">${totalErr}</div></div>
+      `;
+    }
+
+    function renderAccounts() {
+      renderSummary();
+      const grid = $('accountsGrid');
+      if (accounts.length === 0) {
+        grid.innerHTML = `<div class="card"><div style="color:var(--muted);">Chưa có nick nào. Bấm <b>+ Thêm nick</b> để bắt đầu.</div></div>`;
+        return;
+      }
+
+      grid.innerHTML = accounts.map((a) => {
+        const badge = a.running
+          ? `<span class="badge run"><span class="dot"></span>${esc(a.runMode || 'Đang chạy')}</span>`
+          : (!a.sheetConfigured
+              ? `<span class="badge warn"><span class="dot"></span>Chưa gắn Sheet</span>`
+              : (!a.hasProfile
+                  ? `<span class="badge warn"><span class="dot"></span>Chưa đăng nhập</span>`
+                  : `<span class="badge ok"><span class="dot"></span>Sẵn sàng</span>`));
+
+        const sheetText = a.sheetConfigured
+          ? esc(a.sheet)
+          : 'Chưa điền link Google Sheet — bấm "Cài đặt" để dán link.';
+
+        const shotBtn = a.latestScreenshot
+          ? `<button class="btn-ghost btn-sm" data-act="shot" data-name="${esc(a.name)}" data-url="${esc(a.latestScreenshot)}">Ảnh lỗi</button>`
+          : '';
+
+        const mainRunBtn = a.running
+          ? `<button class="btn-danger btn-sm" data-act="stop" data-name="${esc(a.name)}">■ Dừng</button>`
+          : `<button class="btn-success btn-sm" data-act="run" data-name="${esc(a.name)}" ${!a.sheetConfigured ? 'disabled' : ''}>▶ Chạy</button>`;
+
+        return `
+          <div class="card ${a.running ? 'is-running' : ''} ${!a.enabled ? 'is-disabled' : ''}">
+            <div class="card-head">
+              <div class="card-title">
+                <div class="avatar">${esc(a.name.slice(0, 2))}</div>
+                <div>
+                  <div class="name">${esc(a.name)}</div>
+                  ${badge}
+                </div>
+              </div>
+              <label class="switch" title="Bật/tắt nick này khi bấm Chạy tất cả">
+                <input type="checkbox" data-act="toggle" data-name="${esc(a.name)}" ${a.enabled ? 'checked' : ''} />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="sheet-line" title="${sheetText}">${sheetText}</div>
+
+            <div class="meta-row">
+              <span>Dòng ${a.startRow}${a.endRow ? '→' + a.endRow : '→hết'}</span>
+              <span>Nghỉ ${a.delaySeconds}s</span>
+              <span>Chờ TB ${a.notifTimeoutSeconds ?? 360}s</span>
+              <span>${a.skipUnavailable !== false ? 'Tự bỏ Page lỗi' : 'Dừng khi Page lỗi'}</span>
+              <span title="${a.hasProxy ? esc(a.proxyDisplay) : 'Dùng mạng trực tiếp'}">${a.hasProxy ? 'Proxy: ' + esc(a.proxyDisplay) : 'Không proxy'}</span>
+            </div>
+
+            <div class="stats-bar">
+              <div class="stat-pill done"><b>${a.stats.done}</b>Đã đăng</div>
+              <div class="stat-pill skip"><b>${a.stats.skipped}</b>Bỏ qua</div>
+              <div class="stat-pill err"><b>${a.stats.errors}</b>Lỗi</div>
+            </div>
+
+            <div class="card-actions">
+              ${mainRunBtn}
+              <button class="btn-sm" data-act="test" data-name="${esc(a.name)}" ${a.running || !a.sheetConfigured ? 'disabled' : ''}>Thử 1 bài</button>
+              <button class="btn-sm" data-act="login" data-name="${esc(a.name)}">Đăng nhập FB</button>
+              <button class="btn-sm" data-act="extensions" data-name="${esc(a.name)}" ${a.running ? 'disabled' : ''}>Tiện ích</button>
+              <button class="btn-sm" data-act="dry-run" data-name="${esc(a.name)}" ${a.running || !a.sheetConfigured ? 'disabled' : ''}>Kiểm tra</button>
+              <button class="btn-sm" data-act="edit" data-name="${esc(a.name)}">Cài đặt</button>
+            </div>
+
+            <div class="card-footer">
+              <div>
+                <button class="btn-ghost btn-sm" data-act="retry-skipped" data-name="${esc(a.name)}" ${a.running || !a.stats.skipped ? 'disabled' : ''}>Thử lại bỏ qua</button>
+                ${shotBtn}
+              </div>
+              <div>
+                <button class="btn-ghost btn-sm" data-act="reset-state" data-name="${esc(a.name)}" ${a.running ? 'disabled' : ''}>Reset</button>
+                <button class="btn-ghost btn-sm" style="color:var(--danger);" data-act="delete" data-name="${esc(a.name)}" ${a.running ? 'disabled' : ''}>Xóa</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      renderLogTabs();
+    }
+
+    function renderLogTabs() {
+      const names = ['ALL', ...accounts.map((a) => a.name)];
+      $('logTabs').innerHTML = names.map((n) => `
+        <button class="log-tab ${activeLogFilter === n ? 'active' : ''}" data-logfilter="${esc(n)}">
+          ${n === 'ALL' ? 'Tất cả log' : esc(n)}
+        </button>
+      `).join('');
+    }
+
+    function renderLogs() {
+      const body = $('logBody');
+      const filtered = activeLogFilter === 'ALL' ? logs : logs.filter((l) => l.name === activeLogFilter);
+      if (filtered.length === 0) {
+        body.innerHTML = `<div class="log-empty">Chưa có log nào.</div>`;
+        return;
+      }
+      body.innerHTML = filtered.map((l) =>
+        `<div class="log-line ${esc(l.level)}"><span class="log-ts">${esc(l.ts)}</span><span class="log-tag">[${esc(l.name)}]</span>${esc(l.text)}</div>`
+      ).join('');
+      if ($('autoScroll').checked) body.scrollTop = body.scrollHeight;
+    }
+
+    function openEditModal(acc = null) {
+      editingExisting = Boolean(acc);
+      $('modalTitle').textContent = acc ? `Cài đặt: ${acc.name}` : 'Thêm nick mới';
+      $('fName').value = acc ? acc.name : `nick${accounts.length + 1}`;
+      $('fName').readOnly = editingExisting;
+      $('fSheet').value = acc && !/^DAN_LINK/i.test(acc.sheet || '') ? acc.sheet : '';
+      $('fProxy').value = acc?.proxy || '';
+      $('proxyResult').style.color = 'var(--muted)';
+      $('proxyResult').innerHTML = 'Hỗ trợ: <code>http://ip:port</code>, <code>socks5://ip:port</code>, <code>http://user:pass@ip:port</code>, <code>ip:port:user:pass</code>';
+      $('fStartRow').value = acc?.startRow ?? 3;
+      $('fEndRow').value = acc?.endRow ?? '';
+      $('fDelay').value = acc?.delaySeconds ?? 60;
+      $('fNotif').value = acc?.notifTimeoutSeconds ?? 360;
+      $('fPrefix').value = acc?.commentPrefix ?? 'NEXT PART :';
+      $('fSkip').checked = acc ? acc.skipUnavailable !== false : true;
+      $('fContErr').checked = Boolean(acc?.continueOnError);
+      $('fEnabled').checked = acc ? Boolean(acc.enabled) : true;
+      $('editModal').classList.add('open');
+    }
+
+    // Event delegation: account cards
+    $('accountsGrid').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      const name = btn.dataset.name;
+      const acc = accounts.find((a) => a.name === name);
+      try {
+        if (act === 'edit') return openEditModal(acc);
+        if (act === 'shot') {
+          $('shotTitle').textContent = `Ảnh chụp lỗi gần nhất — ${name}`;
+          $('shotImg').src = btn.dataset.url + '?t=' + Date.now();
+          $('shotModal').classList.add('open');
+          return;
+        }
+        if (act === 'reset-state') {
+          if (!confirm(`Reset toàn bộ tiến độ của "${name}" để chạy lại từ đầu?`)) return;
+          await api(`/api/accounts/${encodeURIComponent(name)}/reset-state`, { method: 'POST' });
+          toast(`Đã reset tiến độ ${name}`);
+          return;
+        }
+        if (act === 'delete') {
+          if (!confirm(`Xóa "${name}" khỏi danh sách? (Không xóa phiên đăng nhập Chrome đã lưu.)`)) return;
+          await api(`/api/accounts/${encodeURIComponent(name)}`, { method: 'DELETE' });
+          toast(`Đã xóa ${name}`);
+          return;
+        }
+        await api(`/api/accounts/${encodeURIComponent(name)}/${act}`, { method: 'POST' });
+        if (act === 'login') toast(`Đã mở cửa sổ đăng nhập Facebook cho ${name}`);
+        else if (act === 'extensions') toast(`Đã mở cửa sổ cài tiện ích cho ${name}`);
+        else if (act === 'stop') toast(`Đã gửi lệnh dừng ${name}`);
+        else toast(`Đã bắt đầu "${act}" cho ${name}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('accountsGrid').addEventListener('change', async (e) => {
+      const cb = e.target.closest('input[data-act="toggle"]');
+      if (!cb) return;
+      const name = cb.dataset.name;
+      try {
+        await api('/api/accounts', {
+          method: 'POST',
+          body: JSON.stringify({ name, enabled: cb.checked }),
+        });
+        toast(`${name}: ${cb.checked ? 'Đã bật' : 'Đã tắt'}`);
+      } catch (err) {
+        toast(err.message, true);
+        cb.checked = !cb.checked;
+      }
+    });
+
+    $('logTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-logfilter]');
+      if (!btn) return;
+      activeLogFilter = btn.dataset.logfilter;
+      renderLogTabs();
+      renderLogs();
+    });
+
+    $('btnClearLog').addEventListener('click', () => {
+      logs = [];
+      renderLogs();
+    });
+
+    $('btnAdd').addEventListener('click', () => openEditModal(null));
+    $('btnCancelEdit').addEventListener('click', () => $('editModal').classList.remove('open'));
+    $('btnCloseShot').addEventListener('click', () => $('shotModal').classList.remove('open'));
+    $('btnCloseExt').addEventListener('click', () => $('extModal').classList.remove('open'));
+    $('btnCloseUpdate').addEventListener('click', () => $('updateModal').classList.remove('open'));
+    $('editModal').addEventListener('click', (e) => { if (e.target === $('editModal')) $('editModal').classList.remove('open'); });
+    $('shotModal').addEventListener('click', (e) => { if (e.target === $('shotModal')) $('shotModal').classList.remove('open'); });
+    $('extModal').addEventListener('click', (e) => { if (e.target === $('extModal')) $('extModal').classList.remove('open'); });
+    $('updateModal').addEventListener('click', (e) => { if (e.target === $('updateModal')) $('updateModal').classList.remove('open'); });
+
+    async function checkUpdate(silent = false) {
+      const btn = $('btnUpdate');
+      const info = $('updateInfo');
+      const applyBtn = $('btnApplyUpdate');
+      if (!silent) {
+        info.innerHTML = 'Đang kiểm tra phiên bản mới từ GitHub...';
+        applyBtn.disabled = true;
+      }
+      try {
+        const res = await api('/api/check-update');
+        if (res.hasUpdate) {
+          btn.textContent = `⬇ Cập nhật v${res.latestVersion}`;
+          btn.className = 'btn-primary';
+          info.innerHTML = `
+            <div>Phiên bản hiện tại: <b>v${esc(res.currentVersion)}</b> → Bản mới: <b style="color:var(--success);">v${esc(res.latestVersion)}</b></div>
+            ${res.note ? `<div style="margin-top:6px;"><b>Nội dung cập nhật:</b> ${esc(res.note)}</div>` : ''}
+            <div style="margin-top:6px;font-size:12px;color:var(--muted);">Nguồn: ${esc(res.updateUrl)}</div>
+          `;
+          applyBtn.disabled = false;
+        } else {
+          btn.textContent = `Cập nhật (v${res.currentVersion})`;
+          btn.className = '';
+          info.innerHTML = `
+            <div>Bạn đang dùng phiên bản mới nhất: <b style="color:var(--success);">v${esc(res.currentVersion)}</b></div>
+            <div style="margin-top:6px;font-size:12px;color:var(--muted);">Nguồn: ${esc(res.updateUrl)}</div>
+          `;
+          applyBtn.disabled = true;
+        }
+      } catch (err) {
+        if (!silent) {
+          info.innerHTML = `<span style="color:var(--danger);">${esc(err.message)}</span>`;
+          applyBtn.disabled = true;
+        }
+      }
+    }
+
+    $('btnUpdate').addEventListener('click', () => {
+      $('updateModal').classList.add('open');
+      checkUpdate(false);
+    });
+    $('btnRecheckUpdate').addEventListener('click', () => checkUpdate(false));
+    $('btnApplyUpdate').addEventListener('click', async () => {
+      const btn = $('btnApplyUpdate');
+      btn.disabled = true;
+      $('updateInfo').innerHTML = 'Đang tải bản cập nhật, kiểm tra cú pháp và sao lưu bản cũ...';
+      try {
+        const res = await api('/api/apply-update', { method: 'POST' });
+        $('updateInfo').innerHTML = `
+          <div style="color:var(--success);font-weight:700;">✅ Đã cập nhật thành công từ v${esc(res.fromVersion)} lên v${esc(res.toVersion)}!</div>
+          <div style="margin-top:6px;">Hãy <b>đóng cửa sổ này &amp; cửa sổ đen server</b>, sau đó mở lại <b>FB Reel Poster</b> để áp dụng bản mới.</div>
+        `;
+        $('btnUpdate').textContent = `Cập nhật (v${res.toVersion})`;
+        $('btnUpdate').className = '';
+        toast(`Đã cập nhật lên v${res.toVersion}! Hãy khởi động lại tool.`);
+      } catch (err) {
+        $('updateInfo').innerHTML = `<span style="color:var(--danger);">${esc(err.message)}</span>`;
+        btn.disabled = false;
+      }
+    });
+
+    // Silent update check on startup
+    setTimeout(() => checkUpdate(true), 1500);
+
+    function updateLocalExtStatus(lp, hasManifest) {
+      const box = $('localExtStatus');
+      if (!lp) {
+        box.style.color = 'var(--muted)';
+        box.textContent = 'Lưu đường dẫn để tool tự chép sẵn vào clipboard khi mở Chrome.';
+      } else if (hasManifest) {
+        box.style.color = 'var(--success)';
+        box.textContent = '✅ Tìm thấy manifest.json — sẵn sàng nạp vào Chrome!';
+      } else {
+        box.style.color = 'var(--danger)';
+        box.textContent = '❌ Chưa thấy file manifest.json trong thư mục này (hãy chọn đúng thư mục đã giải nén).';
+      }
+    }
+
+    async function saveExtensionUrls() {
+      const localExtensionPath = $('fLocalExt').value.trim();
+      const urls = $('fExtUrls').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const res = await api('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ localExtensionPath, extensionUrls: urls }),
+      });
+      $('fLocalExt').value = res.localExtensionPath || '';
+      updateLocalExtStatus(res.localExtensionPath, res.hasManifest);
+      $('fExtUrls').value = (res.extensionUrls || []).join('\n');
+      return res;
+    }
+
+    $('btnPickExtFolder').addEventListener('click', async () => {
+      $('btnPickExtFolder').disabled = true;
+      try {
+        const res = await api('/api/pick-folder', { method: 'POST' });
+        if (res.path) {
+          $('fLocalExt').value = res.path;
+          updateLocalExtStatus(res.path, res.hasManifest);
+        }
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        $('btnPickExtFolder').disabled = false;
+      }
+    });
+
+    $('btnExtensions').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/settings');
+        $('fLocalExt').value = res.localExtensionPath || '';
+        updateLocalExtStatus(res.localExtensionPath, res.hasManifest);
+        $('fExtUrls').value = (res.extensionUrls || []).join('\n');
+        $('extModal').classList.add('open');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnSaveExt').addEventListener('click', async () => {
+      try {
+        const res = await saveExtensionUrls();
+        toast(`Đã lưu cài đặt tiện ích (${res.extensionUrls.length} link Web Store${res.localExtensionPath ? ' + 1 thư mục máy' : ''})!`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnOpenExtEnabled').addEventListener('click', async () => {
+      try {
+        await saveExtensionUrls();
+        const res = await api('/api/open-extensions-all', { method: 'POST', body: JSON.stringify({ onlyEnabled: true }) });
+        toast(`Đã mở cửa sổ tiện ích cho: ${res.opened.join(', ')}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnOpenExtAll').addEventListener('click', async () => {
+      try {
+        await saveExtensionUrls();
+        const res = await api('/api/open-extensions-all', { method: 'POST', body: JSON.stringify({ onlyEnabled: false }) });
+        toast(`Đã mở cửa sổ tiện ích cho: ${res.opened.join(', ')}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnTestProxy').addEventListener('click', async () => {
+      const proxy = $('fProxy').value.trim();
+      const box = $('proxyResult');
+      if (!proxy) {
+        box.style.color = 'var(--warn)';
+        box.textContent = 'Hãy nhập proxy trước khi kiểm tra.';
+        return;
+      }
+      box.style.color = 'var(--muted)';
+      box.textContent = 'Đang kiểm tra kết nối proxy qua Chrome...';
+      $('btnTestProxy').disabled = true;
+      try {
+        const res = await api('/api/check-proxy', { method: 'POST', body: JSON.stringify({ proxy }) });
+        box.style.color = 'var(--success)';
+        box.textContent = `Kết nối tốt! IP: ${res.ip} (${res.ms} ms) — ${res.server}`;
+      } catch (err) {
+        box.style.color = 'var(--danger)';
+        box.textContent = err.message;
+      } finally {
+        $('btnTestProxy').disabled = false;
+      }
+    });
+
+    $('editForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/accounts', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: $('fName').value.trim(),
+            sheet: $('fSheet').value.trim(),
+            proxy: $('fProxy').value.trim(),
+            startRow: Number($('fStartRow').value || 3),
+            endRow: $('fEndRow').value ? Number($('fEndRow').value) : null,
+            delaySeconds: Number($('fDelay').value || 60),
+            notifTimeoutSeconds: Number($('fNotif').value || 360),
+            commentPrefix: $('fPrefix').value,
+            skipUnavailable: $('fSkip').checked,
+            continueOnError: $('fContErr').checked,
+            enabled: $('fEnabled').checked,
+          }),
+        });
+        $('editModal').classList.remove('open');
+        toast('Đã lưu cấu hình!');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnRunAll').addEventListener('click', async () => {
+      try {
+        const stagger = Number($('staggerSec').value || 0);
+        const res = await api('/api/run-all', { method: 'POST', body: JSON.stringify({ stagger }) });
+        toast(`Đã khởi chạy: ${res.started.join(', ')}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnStopAll').addEventListener('click', async () => {
+      try {
+        await api('/api/stop-all', { method: 'POST' });
+        toast('Đã gửi lệnh dừng tất cả nick!');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $('btnFolder').addEventListener('click', () => api('/api/open-folder', { method: 'POST' }).catch((e) => toast(e.message, true)));
+
+    // SSE live updates
+    const es = new EventSource('/api/events');
+    es.addEventListener('init', (ev) => {
+      const data = JSON.parse(ev.data);
+      accounts = data.accounts || [];
+      logs = data.logs || [];
+      renderAccounts();
+      renderLogs();
+    });
+    es.addEventListener('accounts', (ev) => {
+      accounts = JSON.parse(ev.data);
+      renderAccounts();
+    });
+    es.addEventListener('log', (ev) => {
+      logs.push(JSON.parse(ev.data));
+      if (logs.length > 600) logs.shift();
+      renderLogs();
+    });
+    es.onerror = () => toast('Mất kết nối tới server nền — hãy kiểm tra cửa sổ Start_Tool.bat', true);
+  </script>
+</body>
+</html>
