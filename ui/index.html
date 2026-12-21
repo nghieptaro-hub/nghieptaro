@@ -579,6 +579,56 @@
     </div>
   </div>
 
+  <!-- Page Check Report Modal -->
+  <div class="modal-backdrop" id="pcModal">
+    <div class="modal wide">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <h2 id="pcTitle" style="margin:0;">Báo cáo kiểm tra Page</h2>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn-primary btn-sm" id="btnPcRerun">Check lại</button>
+          <button type="button" class="btn-sm" id="btnClosePc">Đóng</button>
+        </div>
+      </div>
+      <div id="pcSummary" class="summary" style="margin-bottom:12px;"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;" id="pcFilters">
+          <button type="button" class="btn-sm btn-primary" data-pcf="ALL">Tất cả</button>
+          <button type="button" class="btn-sm" data-pcf="hot">🔥 Có reach / Nổ</button>
+          <button type="button" class="btn-sm" data-pcf="admin">✅ Quản lý được</button>
+          <button type="button" class="btn-sm" data-pcf="view_only">👀 Chỉ xem</button>
+          <button type="button" class="btn-sm" data-pcf="missing">❌ Không còn / Lỗi</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <select id="pcSort" style="border:1px solid #cbd5e1;border-radius:8px;padding:6px 8px;font-size:12.5px;background:#fff;">
+            <option value="row">Sắp xếp: Theo dòng</option>
+            <option value="max">Sắp xếp: View cao nhất ↓</option>
+            <option value="avg">Sắp xếp: TB view ↓</option>
+          </select>
+          <input type="text" id="pcSearch" placeholder="Tìm dòng, tên, ID..." style="border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px;width:160px;" />
+          <button type="button" class="btn-sm" id="btnPcCopyHot">Copy Page nổ</button>
+          <button type="button" class="btn-sm" id="btnPcCopyMissing">Copy Page thiếu</button>
+          <button type="button" class="btn-sm" id="btnPcCopyOk">Copy Page còn</button>
+        </div>
+      </div>
+      <div style="max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:10px;">
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <thead style="background:#f8fafc;position:sticky;top:0;z-index:1;">
+            <tr>
+              <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);width:54px;">Dòng</th>
+              <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);width:128px;">Trạng thái</th>
+              <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);width:150px;">Tên Page</th>
+              <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);width:150px;">View gần đây</th>
+              <th style="text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);width:110px;">Cao nhất</th>
+              <th style="text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);width:76px;">TB view</th>
+              <th style="text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);">Link Page</th>
+            </tr>
+          </thead>
+          <tbody id="pcTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- Screenshot Modal -->
   <div class="modal-backdrop" id="shotModal">
     <div class="modal wide">
@@ -672,6 +722,10 @@
           ? `<button class="btn-danger btn-sm" data-act="stop" data-name="${esc(a.name)}">■ Dừng</button>`
           : `<button class="btn-success btn-sm" data-act="run" data-name="${esc(a.name)}" ${!a.sheetConfigured ? 'disabled' : ''}>▶ Chạy</button>`;
 
+        const pcBtnLabel = a.pageCheckSummary
+          ? `Báo cáo (${a.pageCheckSummary.admin ?? 0}✅/${(a.pageCheckSummary.missing ?? 0) + (a.pageCheckSummary.error ?? 0)}❌)`
+          : 'Báo cáo Page';
+
         return `
           <div class="card ${a.running ? 'is-running' : ''} ${!a.enabled ? 'is-disabled' : ''}">
             <div class="card-head">
@@ -710,11 +764,13 @@
               <button class="btn-sm" data-act="login" data-name="${esc(a.name)}">Đăng nhập FB</button>
               <button class="btn-sm" data-act="extensions" data-name="${esc(a.name)}" ${a.running ? 'disabled' : ''}>Tiện ích</button>
               <button class="btn-sm" data-act="dry-run" data-name="${esc(a.name)}" ${a.running || !a.sheetConfigured ? 'disabled' : ''}>Kiểm tra</button>
+              <button class="btn-sm" data-act="check-pages" data-name="${esc(a.name)}" ${a.running || !a.sheetConfigured ? 'disabled' : ''} title="Duyệt tất cả link Page trong Sheet để xem Page nào còn/mất">Check Page</button>
               <button class="btn-sm" data-act="edit" data-name="${esc(a.name)}">Cài đặt</button>
             </div>
 
             <div class="card-footer">
               <div>
+                <button class="btn-ghost btn-sm" data-act="page-report" data-name="${esc(a.name)}">${pcBtnLabel}</button>
                 <button class="btn-ghost btn-sm" data-act="retry-skipped" data-name="${esc(a.name)}" ${a.running || !a.stats.skipped ? 'disabled' : ''}>Thử lại bỏ qua</button>
                 ${shotBtn}
               </div>
@@ -781,6 +837,7 @@
       const acc = accounts.find((a) => a.name === name);
       try {
         if (act === 'edit') return openEditModal(acc);
+        if (act === 'page-report') return openPageReport(name);
         if (act === 'shot') {
           $('shotTitle').textContent = `Ảnh chụp lỗi gần nhất — ${name}`;
           $('shotImg').src = btn.dataset.url + '?t=' + Date.now();
@@ -802,7 +859,10 @@
         await api(`/api/accounts/${encodeURIComponent(name)}/${act}`, { method: 'POST' });
         if (act === 'login') toast(`Đã mở cửa sổ đăng nhập Facebook cho ${name}`);
         else if (act === 'extensions') toast(`Đã mở cửa sổ cài tiện ích cho ${name}`);
-        else if (act === 'stop') toast(`Đã gửi lệnh dừng ${name}`);
+        else if (act === 'check-pages') {
+          toast(`Đang kiểm tra danh sách Page của ${name}...`);
+          openPageReport(name);
+        } else if (act === 'stop') toast(`Đã gửi lệnh dừng ${name}`);
         else toast(`Đã bắt đầu "${act}" cho ${name}`);
       } catch (err) {
         toast(err.message, true);
@@ -843,10 +903,171 @@
     $('btnCloseShot').addEventListener('click', () => $('shotModal').classList.remove('open'));
     $('btnCloseExt').addEventListener('click', () => $('extModal').classList.remove('open'));
     $('btnCloseUpdate').addEventListener('click', () => $('updateModal').classList.remove('open'));
+    $('btnClosePc').addEventListener('click', () => closePageReport());
     $('editModal').addEventListener('click', (e) => { if (e.target === $('editModal')) $('editModal').classList.remove('open'); });
     $('shotModal').addEventListener('click', (e) => { if (e.target === $('shotModal')) $('shotModal').classList.remove('open'); });
     $('extModal').addEventListener('click', (e) => { if (e.target === $('extModal')) $('extModal').classList.remove('open'); });
     $('updateModal').addEventListener('click', (e) => { if (e.target === $('updateModal')) $('updateModal').classList.remove('open'); });
+    $('pcModal').addEventListener('click', (e) => { if (e.target === $('pcModal')) closePageReport(); });
+
+    // Page Check Report modal logic
+    let pcActiveName = null;
+    let pcData = null;
+    let pcFilter = 'ALL';
+    let pcTimer = null;
+
+    function closePageReport() {
+      $('pcModal').classList.remove('open');
+      pcActiveName = null;
+      if (pcTimer) { clearInterval(pcTimer); pcTimer = null; }
+    }
+
+    async function loadPageReport(name) {
+      const res = await api(`/api/accounts/${encodeURIComponent(name)}/page-check`);
+      pcData = res;
+      renderPageReport();
+    }
+
+    function openPageReport(name) {
+      pcActiveName = name;
+      pcFilter = 'ALL';
+      $('pcSearch').value = '';
+      $('pcTitle').textContent = `Báo cáo kiểm tra Page — ${name}`;
+      document.querySelectorAll('#pcFilters button').forEach((b) => {
+        b.className = 'btn-sm' + (b.dataset.pcf === 'ALL' ? ' btn-primary' : '');
+      });
+      $('pcModal').classList.add('open');
+      loadPageReport(name).catch((e) => toast(e.message, true));
+      if (pcTimer) clearInterval(pcTimer);
+      pcTimer = setInterval(() => {
+        if (!pcActiveName) return;
+        const acc = accounts.find((a) => a.name === pcActiveName);
+        if (acc?.running || (pcData && pcData.exists && !pcData.finished)) {
+          loadPageReport(pcActiveName).catch(() => {});
+        }
+      }, 3000);
+    }
+
+    function fmtViews(n) {
+      if (!Number.isFinite(n) || n <= 0) return '0';
+      if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+      return String(n);
+    }
+
+    function heatBadge(maxV, avgV) {
+      if (maxV >= 10000 || avgV >= 5000) return ' <span class="badge err">🔥🔥 Nổ</span>';
+      if (maxV >= 1000 || avgV >= 500) return ' <span class="badge warn">🔥 Lên</span>';
+      if (maxV >= 150) return ' <span class="badge run">⚡ Reach</span>';
+      return '';
+    }
+
+    function renderPageReport() {
+      const sum = pcData?.summary || { total: 0, checked: 0, admin: 0, hot: 0, viewOnly: 0, missing: 0, error: 0 };
+      const statusText = !pcData?.exists
+        ? 'Chưa có báo cáo — bấm "Check lại" hoặc nút "Check Page" để bắt đầu kiểm tra.'
+        : (pcData.finished ? 'Đã hoàn tất' : `Đang kiểm tra (${sum.checked}/${sum.total})...`);
+      $('pcSummary').innerHTML = `
+        <div class="sum-card"><div class="label">Trạng thái</div><div class="val" style="font-size:13.5px;">${esc(statusText)}</div></div>
+        <div class="sum-card"><div class="label">✅ Quản lý được</div><div class="val green">${sum.admin}</div></div>
+        <div class="sum-card"><div class="label">🔥 Có reach (≥150)</div><div class="val amber">${sum.hot ?? 0}</div></div>
+        <div class="sum-card"><div class="label">👀 Chỉ xem được</div><div class="val blue">${sum.viewOnly}</div></div>
+        <div class="sum-card"><div class="label">❌ Không còn / Lỗi</div><div class="val red">${(sum.missing || 0) + (sum.error || 0)}</div></div>
+      `;
+
+      const q = $('pcSearch').value.trim().toLowerCase();
+      const sortBy = $('pcSort').value;
+      const rows = (pcData?.results || []).filter((r) => {
+        if (pcFilter === 'hot' && (r.maxViews || 0) < 150) return false;
+        if (pcFilter === 'admin' && r.status !== 'admin') return false;
+        if (pcFilter === 'view_only' && r.status !== 'view_only') return false;
+        if (pcFilter === 'missing' && r.status !== 'missing' && r.status !== 'error') return false;
+        if (q) {
+          const hay = `${r.rowNum} ${r.id || ''} ${r.pageName || ''} ${r.pageUrl || ''} ${r.note || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (sortBy === 'max') rows.sort((a, b) => (b.maxViews || 0) - (a.maxViews || 0));
+      else if (sortBy === 'avg') rows.sort((a, b) => (b.avgViews || 0) - (a.avgViews || 0));
+      else rows.sort((a, b) => a.rowNum - b.rowNum);
+
+      const tbody = $('pcTbody');
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="padding:18px;text-align:center;color:var(--muted);">Không có dòng nào phù hợp.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows.map((r) => {
+        const badge = r.status === 'admin'
+          ? '<span class="badge ok">✅ Quản lý được</span>'
+          : r.status === 'view_only'
+            ? '<span class="badge warn">👀 Chỉ xem</span>'
+            : r.status === 'missing'
+              ? '<span class="badge err">❌ Không còn</span>'
+              : '<span class="badge err">⚠️ Lỗi</span>';
+        const recentTxt = Array.isArray(r.recentLabels) && r.recentLabels.length > 0
+          ? esc(r.recentLabels.join(' · '))
+          : '<span style="color:var(--muted);">—</span>';
+        const maxV = r.maxViews || 0;
+        const avgV = r.avgViews || 0;
+        return `
+          <tr>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-weight:600;">${r.rowNum}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;">${badge}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-weight:600;">${esc(r.pageName || '—')}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;font-family:Consolas,monospace;font-size:12px;">${recentTxt}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;">${maxV > 0 ? fmtViews(maxV) : '—'}${heatBadge(maxV, avgV)}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;text-align:right;">${avgV > 0 ? fmtViews(avgV) : '—'}</td>
+            <td style="padding:7px 10px;border-bottom:1px solid #f1f5f9;word-break:break-all;font-size:11.5px;color:var(--muted);">${esc(r.pageUrl)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    $('pcFilters').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-pcf]');
+      if (!btn) return;
+      pcFilter = btn.dataset.pcf;
+      document.querySelectorAll('#pcFilters button').forEach((b) => {
+        b.className = 'btn-sm' + (b.dataset.pcf === pcFilter ? ' btn-primary' : '');
+      });
+      renderPageReport();
+    });
+    $('pcSort').addEventListener('change', renderPageReport);
+    $('pcSearch').addEventListener('input', renderPageReport);
+    $('btnPcRerun').addEventListener('click', async () => {
+      if (!pcActiveName) return;
+      try {
+        await api(`/api/accounts/${encodeURIComponent(pcActiveName)}/check-pages`, { method: 'POST' });
+        toast(`Đã bắt đầu kiểm tra Page + View cho ${pcActiveName}!`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    $('btnPcCopyHot').addEventListener('click', async () => {
+      const list = (pcData?.results || [])
+        .filter((r) => (r.maxViews || 0) >= 150)
+        .sort((a, b) => (b.maxViews || 0) - (a.maxViews || 0));
+      const text = list.map((r) => `Dòng ${r.rowNum}\t${r.pageName || ''}\tmax:${fmtViews(r.maxViews)}\tTB:${fmtViews(r.avgViews)}\t${r.pageUrl}`).join('\n');
+      if (!text) return toast('Chưa có Page nào đạt ≥150 view.');
+      await navigator.clipboard.writeText(text);
+      toast(`Đã copy ${list.length} Page có reach / nổ view!`);
+    });
+    $('btnPcCopyMissing').addEventListener('click', async () => {
+      const list = (pcData?.results || []).filter((r) => r.status === 'missing' || r.status === 'error');
+      const text = list.map((r) => `Dòng ${r.rowNum}\t${r.pageUrl}`).join('\n');
+      if (!text) return toast('Không có Page thiếu để copy.');
+      await navigator.clipboard.writeText(text);
+      toast(`Đã copy ${list.length} Page không còn / lỗi!`);
+    });
+    $('btnPcCopyOk').addEventListener('click', async () => {
+      const list = (pcData?.results || []).filter((r) => r.status === 'admin');
+      const text = list.map((r) => `Dòng ${r.rowNum}\t${r.pageName || ''}\t${r.pageUrl}`).join('\n');
+      if (!text) return toast('Không có Page quản lý được để copy.');
+      await navigator.clipboard.writeText(text);
+      toast(`Đã copy ${list.length} Page quản lý được!`);
+    });
 
     async function checkUpdate(silent = false) {
       const btn = $('btnUpdate');

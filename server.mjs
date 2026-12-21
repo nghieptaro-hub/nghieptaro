@@ -260,6 +260,7 @@ function getAccountStatus(acc) {
   }
 
   let latestScreenshot = null;
+  let pageCheckSummary = null;
   if (fs.existsSync(logsDir)) {
     try {
       const pngs = fs.readdirSync(logsDir)
@@ -267,6 +268,11 @@ function getAccountStatus(acc) {
         .map((f) => ({ name: f, mtime: fs.statSync(path.join(logsDir, f)).mtimeMs }))
         .sort((a, b) => b.mtime - a.mtime);
       if (pngs.length > 0) latestScreenshot = `/api/screenshot/${encodeURIComponent(acc.name)}/${encodeURIComponent(pngs[0].name)}`;
+      const pcFile = path.join(logsDir, 'page_check.json');
+      if (fs.existsSync(pcFile)) {
+        const pc = JSON.parse(fs.readFileSync(pcFile, 'utf8'));
+        pageCheckSummary = { checkedAt: pc.checkedAt, finished: pc.finished, ...(pc.summary || {}) };
+      }
     } catch {
       // ignore
     }
@@ -287,6 +293,7 @@ function getAccountStatus(acc) {
     stats: { done, skipped, errors, totalTracked },
     lastError,
     latestScreenshot,
+    pageCheckSummary,
     rows,
   };
 }
@@ -582,8 +589,21 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return sendJson(res, 200, { path: picked, hasManifest });
     }
 
+    // GET latest Page Check report for an account
+    const pcMatch = p.match(/^\/api\/accounts\/([^/]+)\/page-check$/);
+    if (req.method === 'GET' && pcMatch) {
+      const name = decodeURIComponent(pcMatch[1]);
+      if (!validName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
+      const pcFile = path.join(__dirname, 'logs', name, 'page_check.json');
+      if (!fs.existsSync(pcFile)) {
+        return sendJson(res, 200, { exists: false, results: [], summary: { total: 0, checked: 0, admin: 0, viewOnly: 0, missing: 0, error: 0 } });
+      }
+      const data = JSON.parse(fs.readFileSync(pcFile, 'utf8'));
+      return sendJson(res, 200, { exists: true, ...data });
+    }
+
     // Per-account actions
-    const actionMatch = p.match(/^\/api\/accounts\/([^/]+)\/(login|extensions|dry-run|run|test|stop|retry-skipped|reset-state)$/);
+    const actionMatch = p.match(/^\/api\/accounts\/([^/]+)\/(login|extensions|dry-run|check-pages|run|test|stop|retry-skipped|reset-state)$/);
     if (req.method === 'POST' && actionMatch) {
       const name = decodeURIComponent(actionMatch[1]);
       const action = actionMatch[2];
@@ -635,6 +655,8 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
       if (action === 'dry-run') {
         spawnWorker(name, ['--dry-run'], 'Kiểm tra Sheet');
+      } else if (action === 'check-pages') {
+        spawnWorker(name, ['--check-pages'], 'Check Page còn/mất');
       } else if (action === 'test') {
         spawnWorker(name, ['--limit', '1'], 'Chạy thử 1 bài');
       } else if (action === 'retry-skipped') {

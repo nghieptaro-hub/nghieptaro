@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0",
-  "note": "Hỗ trợ Proxy riêng, Tiện ích mở rộng trên máy (tự bật Developer mode), và tự động cập nhật từ GitHub.",
+  "version": "1.4.1",
+  "note": "Check Page chỉ lấy view của 3 bài Reel gần nhất.",
   "files": [
     "post_reels.mjs",
     "server.mjs",

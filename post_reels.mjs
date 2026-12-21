@@ -70,7 +70,9 @@ const COMMENT_PREFIX = fileConfig.commentPrefix ?? 'NEXT PART :';
 const DRY_RUN = Boolean(args['dry-run']);
 const LOGIN_ONLY = Boolean(args.login);
 const EXTENSIONS_ONLY = Boolean(args.extensions);
-const HEADLESS = Boolean(args.headless); // keep false for Facebook
+const CHECK_PAGES = Boolean(args['check-pages']);
+const CHECK_CONCURRENCY = Math.max(1, Math.min(8, Number(args['check-concurrency'] || fileConfig.checkConcurrency || 4)));
+const HEADLESS = Boolean(args.headless); // keep false for Facebook posting
 const NOTIF_TIMEOUT_SEC = Number(args['notif-timeout'] || fileConfig.notifTimeoutSeconds || 240);
 const RAW_PROXY = args.proxy !== undefined ? String(args.proxy).trim() : String(fileConfig.proxy || '').trim();
 const SKIP_UNAVAILABLE = args['skip-unavailable'] !== undefined
@@ -628,6 +630,232 @@ async function commentChapLink(page, chapUrl) {
   return true;
 }
 
+function toReelsTabUrl(pageUrl) {
+  try {
+    const u = new URL(pageUrl);
+    if (/profile\.php$/i.test(u.pathname)) {
+      u.searchParams.set('sk', 'reels_tab');
+      return u.toString();
+    }
+    u.pathname = u.pathname.replace(/\/+$/, '') + '/reels/';
+    u.search = '';
+    return u.toString();
+  } catch {
+    return pageUrl;
+  }
+}
+
+function parseViewCount(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!s) return null;
+  const m = s.match(/^([\d.,]+)(K|M|B|N|TR|TỶ|TY)?$/i);
+  if (!m) return null;
+  let numStr = m[1];
+  const suffix = (m[2] || '').toUpperCase();
+  if (suffix) {
+    // Decimal separator with suffix (e.g. "1.2K" or "1,2K")
+    numStr = numStr.replace(/,/g, '.');
+  } else {
+    // Plain number (e.g. "1,234" or "1.234")
+    if (/^\d{1,3}([.,]\d{3})+$/.test(numStr)) numStr = numStr.replace(/[.,]/g, '');
+    else numStr = numStr.replace(/,/g, '');
+  }
+  const n = parseFloat(numStr);
+  if (!Number.isFinite(n)) return null;
+  if (suffix === 'K' || suffix === 'N') return Math.round(n * 1000);
+  if (suffix === 'M' || suffix === 'TR') return Math.round(n * 1000000);
+  if (suffix === 'B' || suffix === 'TY' || suffix === 'TỶ') return Math.round(n * 1000000000);
+  return Math.round(n);
+}
+
+function formatCompactViews(n) {
+  if (!Number.isFinite(n) || n < 0) return '0';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
+}
+
+async function checkPagesStatus(context, firstPage, targetRows) {
+  const reportFile = path.join(LOGS_DIR, 'page_check.json');
+  const resultsByRow = new Map();
+  const summary = { total: targetRows.length, checked: 0, admin: 0, viewOnly: 0, missing: 0, error: 0, hot: 0 };
+
+  const writeReport = (finished = false) => {
+    const results = targetRows
+      .filter((r) => resultsByRow.has(r.rowNum))
+      .map((r) => resultsByRow.get(r.rowNum));
+    const payload = {
+      profile: PROFILE_NAME || 'default',
+      checkedAt: new Date().toISOString(),
+      finished,
+      summary,
+      results,
+    };
+    fs.writeFileSync(reportFile, JSON.stringify(payload, null, 2), 'utf8');
+  };
+
+  // Speed up checks drastically: skip downloading images, videos, audio, and fonts!
+  await context.route('**/*', (route) => {
+    const rt = route.request().resourceType();
+    if (rt === 'image' || rt === 'media' || rt === 'font') {
+      return route.abort();
+    }
+    return route.continue();
+  });
+
+  writeReport(false);
+  log(`Bắt đầu kiểm tra ẨN (headless, ${CHECK_CONCURRENCY} luồng song song) ${targetRows.length} Page + view các bài Reel gần đây...`);
+
+  const queue = [...targetRows];
+  const workerCount = Math.min(CHECK_CONCURRENCY, Math.max(1, queue.length));
+  const pages = [firstPage];
+  for (let i = 1; i < workerCount; i++) {
+    pages.push(await context.newPage());
+  }
+
+  let blockedAbort = false;
+
+  const runWorker = async (workerPage) => {
+    while (queue.length > 0 && !blockedAbort) {
+      const row = queue.shift();
+      let status = 'error';
+      let pageName = '';
+      let note = '';
+      let recentViews = [];
+      let recentLabels = [];
+      let maxViews = 0;
+      let avgViews = 0;
+      let totalViews = 0;
+
+      if (!/^https?:\/\/(www\.)?facebook\.com\//i.test(row.pageUrl)) {
+        status = 'missing';
+        note = 'Link Page không hợp lệ';
+        summary.missing++;
+      } else {
+        try {
+          const reelsUrl = toReelsTabUrl(row.pageUrl);
+          await workerPage.goto(reelsUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+          await sleep(2200);
+
+          const url = workerPage.url();
+          if (/facebook\.com\/(login|checkpoint|recover|two_step_verification)/i.test(url)) {
+            blockedAbort = true;
+            status = 'error';
+            note = 'Phiên đăng nhập hết hạn hoặc bị checkpoint — hãy bấm "Đăng nhập FB" để xử lý.';
+            summary.error++;
+            log(`⚠️ ${note}`);
+          } else {
+            const unavailable = await workerPage.locator(
+              'text=/This content isn\'t available right now|Nội dung này hiện không khả dụng|This page isn\'t available/i'
+            ).first().isVisible().catch(() => false);
+
+            if (unavailable) {
+              status = 'missing';
+              note = "This content isn't available right now";
+              summary.missing++;
+            } else {
+              const extracted = await workerPage.evaluate(() => {
+                const ignoreRe = /^(notifications|facebook|manage page|quản lý trang|thông báo|menu|more tools|công cụ khác|reels|thước phim|photos|ảnh|featured|nổi bật|posts|bài viết|details|chi tiết|intro|giới thiệu|about|friends|bạn bè|followers|người theo dõi|videos|video)$/i;
+                let name = '';
+                const headings = Array.from(document.querySelectorAll('h1, h2'));
+                for (const h of headings) {
+                  const t = (h.innerText || '').trim();
+                  if (t && t.length <= 80 && !ignoreRe.test(t)) {
+                    name = t;
+                    break;
+                  }
+                }
+                if (!name) {
+                  const title = (document.title || '')
+                    .replace(/^\(\d+\)\s*/, '')
+                    .replace(/\s*\|\s*Facebook\s*$/i, '')
+                    .trim();
+                  if (title && title.length <= 80 && !ignoreRe.test(title)) name = title;
+                }
+
+                // Collect unique recent reel view counts from Reel tab links
+                const links = Array.from(document.querySelectorAll('a[href*="/reel/"]'));
+                const seen = new Set();
+                const reels = [];
+                for (const a of links) {
+                  const href = (a.getAttribute('href') || '').split('?')[0];
+                  if (!href || seen.has(href)) continue;
+                  seen.add(href);
+                  const txt = (a.innerText || '').replace(/\s+/g, ' ').trim();
+                  if (txt) reels.push(txt);
+                  if (reels.length >= 3) break;
+                }
+                return { name, reels };
+              }).catch(() => ({ name: '', reels: [] }));
+
+              pageName = extracted.name || '';
+              for (const lbl of extracted.reels) {
+                const v = parseViewCount(lbl);
+                if (v !== null) {
+                  recentViews.push(v);
+                  recentLabels.push(lbl);
+                }
+              }
+              if (recentViews.length > 0) {
+                totalViews = recentViews.reduce((a, b) => a + b, 0);
+                maxViews = Math.max(...recentViews);
+                avgViews = Math.round(totalViews / recentViews.length);
+              }
+              if (maxViews >= 150) summary.hot++;
+
+              const canSwitch = await workerPage.getByRole('button', { name: /^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i }).first().isVisible().catch(() => false);
+              const canManage = await workerPage.locator(
+                'text=/Manage Page|Quản lý trang|Professional dashboard|Business Dashboard|What\'s on your mind|Bạn đang nghĩ gì/i'
+              ).first().isVisible().catch(() => false);
+
+              if (canSwitch || canManage) {
+                status = 'admin';
+                note = canSwitch ? 'Có quyền quản lý (Switch Now)' : 'Đang quản lý / đăng được';
+                summary.admin++;
+              } else {
+                status = 'view_only';
+                note = 'Xem được nhưng không thấy quyền quản lý';
+                summary.viewOnly++;
+              }
+            }
+          }
+        } catch (err) {
+          status = 'error';
+          note = err?.message || String(err);
+          summary.error++;
+        }
+      }
+
+      summary.checked++;
+      resultsByRow.set(row.rowNum, {
+        rowNum: row.rowNum,
+        id: row.id,
+        pageUrl: row.pageUrl,
+        pageName,
+        status,
+        note,
+        recentViews,
+        recentLabels,
+        maxViews,
+        avgViews,
+        totalViews,
+      });
+
+      const icon = status === 'admin' ? '✅ CÒN (QL)' : (status === 'view_only' ? '👀 CHỈ XEM' : (status === 'missing' ? '❌ KHÔNG CÒN' : '⚠️ LỖI'));
+      const viewInfo = recentViews.length > 0
+        ? ` | Views: [${recentLabels.join(', ')}] (max ${formatCompactViews(maxViews)}, TB ${formatCompactViews(avgViews)})${maxViews >= 1000 ? ' 🔥' : (maxViews >= 150 ? ' ⚡' : '')}`
+        : (status === 'admin' || status === 'view_only' ? ' | Chưa thấy Reel' : '');
+      log(`Dòng ${String(row.rowNum).padStart(3)} | ${icon}${pageName ? ` | ${pageName}` : ''}${viewInfo} | ${row.pageUrl}`);
+      writeReport(false);
+    }
+  };
+
+  await Promise.all(pages.map((p) => runWorker(p)));
+  writeReport(true);
+  log(`Hoàn tất kiểm tra ${summary.total} Page → ✅ QL được: ${summary.admin} | 🔥 Có reach (≥150 view): ${summary.hot} | 👀 Chỉ xem: ${summary.viewOnly} | ❌ Không còn: ${summary.missing} | ⚠️ Lỗi: ${summary.error}`);
+  log(`Báo cáo đã lưu tại: ${reportFile}`);
+}
+
 async function processRow(page, row) {
   log(`\n========== DÒNG ${row.rowNum} (ID: ${row.id || '-'}) ==========`);
   if (!/^https?:\/\/(www\.)?facebook\.com\//i.test(row.pageUrl)) {
@@ -756,6 +984,29 @@ async function main() {
   if (INITIAL_DELAY_SEC > 0) {
     log(`Chờ khởi động lệch giờ ${INITIAL_DELAY_SEC}s để tránh nghẽn mạng/CPU...`);
     await sleep(INITIAL_DELAY_SEC * 1000);
+  }
+
+  if (CHECK_PAGES) {
+    log(`Chế độ Check Page chạy ẨN (headless) — không mở cửa sổ Chrome.`);
+    log(`Proxy: ${formatProxyMasked(proxyCfg)}`);
+    const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+      ...launchOpts,
+      headless: true,
+    });
+    const page = context.pages()[0] || await context.newPage();
+    try {
+      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await sleep(1500);
+      const block = await checkForBlockOrLogin(page);
+      if (block) {
+        log(`⚠️ KHÔNG THỂ CHECK ẨN: ${block}`);
+        return;
+      }
+      await checkPagesStatus(context, page, targetRows);
+    } finally {
+      await context.close().catch(() => {});
+    }
+    return;
   }
 
   log(`Đang mở Chrome profile: ${PROFILE_DIR}`);
