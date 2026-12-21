@@ -978,7 +978,17 @@
         <button class="nav-btn" data-tab="settings">⚙ Cài đặt</button>
       </nav>
 
-      <div class="env-box" id="envBox">
+      <div id="sideUpdateBox" style="margin-top:auto;margin-bottom:10px;padding:10px;border-radius:10px;background:rgba(15,23,42,.75);border:1px solid var(--border);display:flex;flex-direction:column;gap:7px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;">
+          <span style="color:var(--muted);">Phiên bản</span>
+          <b id="sideVer" style="color:#f8fafc;">v1.1.0</b>
+        </div>
+        <div id="sideUpdStatus" style="font-size:11px;color:#94a3b8;display:none;"></div>
+        <button type="button" class="btn-sm" id="btnSideCheckUpd" style="width:100%;justify-content:center;border-color:rgba(14,165,233,.45);color:#7dd3fc;background:rgba(14,165,233,.1);font-size:12px;padding:6px 8px;">↻ Kiểm tra cập nhật</button>
+        <button type="button" class="btn-green btn-sm" id="btnSideApplyUpd" style="display:none;width:100%;justify-content:center;font-size:12px;padding:6px 8px;">⬇ Cập nhật ngay</button>
+      </div>
+
+      <div class="env-box" id="envBox" style="margin-top:0;">
         <div class="env-row"><span>FFmpeg</span><span id="envFfmpeg">...</span></div>
         <div class="env-row"><span>FFprobe</span><span id="envFfprobe">...</span></div>
         <div class="env-row"><span>yt-dlp</span><span id="envYtdlp">...</span></div>
@@ -1746,7 +1756,7 @@
         <div class="page-title" style="margin-bottom:12px;">
           <div>
             <h2>🗂 Kết quả &amp; Xuất file</h2>
-            <div class="sub">Quản lý tập trung tất cả video đã biên tập, video gốc đối chiếu, caption và Link Chương 1.</div>
+            <div class="sub">Chỉ hiển thị bài đã hoàn tất đủ bước (tải + cào báo + render không lỗi). Bài đang lỗi nằm ở <b>Auto Pipeline → ⚠ Lỗi/cần sửa</b>.</div>
             <div class="kc-storage">
               <span>Nơi lưu: <code id="kcStoragePath">—</code></span>
               <span>· Trống <span class="free" id="kcDiskFree">—</span></span>
@@ -2228,6 +2238,34 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Clone / Re-render Preset Variants Modal -->
+  <div class="modal-bg" id="clonePresetModal">
+    <div class="modal" style="max-width:520px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <b style="font-size:14.5px;">🎨 Nhân bản video bằng Preset khác</b>
+        <button type="button" class="btn-sm" id="btnCloseCloneModal">Đóng</button>
+      </div>
+      <div id="cloneSrcInfo" style="display:flex;gap:10px;align-items:center;background:rgba(15,23,42,.65);border:1px solid var(--border);border-radius:9px;padding:9px;margin-bottom:10px;"></div>
+      <div style="font-size:11.5px;color:#34d399;margin-bottom:8px;">✅ Chỉ render video mới — <b>giữ nguyên 100%</b> Caption, nội dung báo đã cào &amp; Link Chương 1 (không tải lại, không đăng lại TTC).</div>
+      <div style="font-size:12px;font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;">
+        <span>Chọn các Preset muốn render thêm:</span>
+        <span style="display:flex;gap:6px;">
+          <button type="button" class="btn-sm" id="btnCloneSelAll" style="padding:2px 7px;font-size:10.5px;">Chọn tất cả</button>
+          <button type="button" class="btn-sm" id="btnCloneSelNone" style="padding:2px 7px;font-size:10.5px;">Bỏ chọn</button>
+        </span>
+      </div>
+      <div id="clonePresetList" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
+      <div class="field" style="margin-bottom:12px;">
+        <label class="lbl">Dự án đích (để phân loại)</label>
+        <select id="cloneTargetProj"><option value="">Chưa phân loại</option></select>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn-sm" id="btnCancelCloneModal">Hủy</button>
+        <button type="button" class="btn-green" id="btnRunClonePresets">🚀 Render biến thể (0)</button>
+      </div>
+    </div>
   </div>
 
   <!-- FB Poster Add/Edit Account Modal -->
@@ -4684,6 +4722,7 @@
                   <div class="kc-act-grp">
                     ${it.hasVideo ? `<button type="button" class="kc-btn primary" data-act="play" data-kid="${esc(it.itemId)}">▶ Xem video</button>` : ''}
                     ${it.hasSourceVideo ? `<button type="button" class="kc-btn primary" data-act="playsrc" data-kid="${esc(it.itemId)}" title="Xem video Reel gốc chưa chỉnh sửa">▶ Xem video gốc</button>` : ''}
+                    ${(it.hasSourceVideo || it.hasVideo) ? `<button type="button" class="kc-btn" data-act="clonepreset" data-kid="${esc(it.itemId)}" title="Render thêm biến thể bằng Preset khác (giữ nguyên caption &amp; Link Chap 1)" style="border-color:rgba(139,92,246,.55);color:#ddd6fe;background:rgba(139,92,246,.14);">🎨 Nhân bản Preset</button>` : ''}
                     ${it.reelUrl ? `<button type="button" class="kc-btn" data-act="openurl" data-url="${esc(it.reelUrl)}" title="Mở Reel trong cửa sổ trình duyệt riêng">↗ Reels</button>` : ''}
                   </div>
                   <div class="kc-act-grp">
@@ -4713,6 +4752,7 @@
               <td><input type="text" data-tbl-edit="chapUrl" data-kid="${esc(it.itemId)}" value="${esc(it.chapUrl || '')}" placeholder="Dán link Chap..." style="font-size:11.5px;" /></td>
               <td style="display:flex;gap:4px;flex-wrap:wrap;">
                 ${it.hasVideo ? `<button type="button" class="btn-sm" data-act="play" data-kid="${esc(it.itemId)}" title="Xem video">▶</button>` : ''}
+                ${(it.hasSourceVideo || it.hasVideo) ? `<button type="button" class="btn-sm" data-act="clonepreset" data-kid="${esc(it.itemId)}" title="Nhân bản Preset (giữ nguyên caption &amp; Link Chap 1)" style="border-color:rgba(139,92,246,.5);color:#ddd6fe;">🎨</button>` : ''}
                 ${it.hasVideo ? `<button type="button" class="btn-sm" data-act="copyvid" data-kid="${esc(it.itemId)}" title="Copy đường dẫn file video" style="color:#34d399;">⧉</button>` : ''}
                 <button type="button" class="btn-sm" data-act="edit" data-kid="${esc(it.itemId)}" title="Chi tiết">✎</button>
                 <button type="button" class="btn-sm" data-act="del" data-kid="${esc(it.itemId)}" title="Xóa" style="color:#f87171;">🗑</button>
@@ -4796,6 +4836,8 @@
         $('vidModalPlayer').src = `/api/file?path=${encodeURIComponent(it.sourceVideoPath)}`;
         $('vidModal').classList.add('open');
         $('vidModalPlayer').play().catch(() => {});
+      } else if (act === 'clonepreset') {
+        openClonePresetModal(it);
       } else if (act === 'copycap') {
         await navigator.clipboard.writeText(it.cleanCaption || it.rawCaption || '');
         toast('Đã copy Caption!');
@@ -4862,6 +4904,98 @@
       kcProjFilter = b.dataset.kp;
       renderKhoContent();
     });
+    // ================= CLONE / RERENDER PRESET VARIANTS =================
+    let cloneSrcItem = null;
+    let clonePickedIds = new Set();
+
+    function updateCloneCountBtn() {
+      $('btnRunClonePresets').textContent = `🚀 Render ${clonePickedIds.size} biến thể`;
+      $('btnRunClonePresets').disabled = clonePickedIds.size === 0;
+    }
+    function openClonePresetModal(it) {
+      cloneSrcItem = it;
+      clonePickedIds = new Set();
+      // Find presets already rendered for this exact reelId (so we highlight them & pre-check unused ones!)
+      const usedPresetIds = new Set(
+        kcItems
+          .filter((x) => it.reelId && x.reelId === it.reelId && x.hasVideo)
+          .map((x) => x.presetId)
+      );
+      if (it.presetId) usedPresetIds.add(it.presetId);
+      for (const pr of presets) {
+        if (!usedPresetIds.has(pr.id)) clonePickedIds.add(pr.id);
+      }
+      const thumb = it.thumbUrl || '';
+      $('cloneSrcInfo').innerHTML = `
+        ${thumb ? `<img src="${esc(thumb)}" style="width:42px;height:66px;object-fit:cover;border-radius:6px;flex-shrink:0;" />` : ''}
+        <div style="min-width:0;flex:1;font-size:11.5px;">
+          <div style="font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title || it.reelId)}</div>
+          <div style="color:#94a3b8;margin-top:2px;">Hiện có: <b>${esc(it.presetName || '—')}</b> ${!it.hasSourceVideo ? '· <span style="color:#fbbf24;">(sẽ render từ bản đã xuất)</span>' : ''}</div>
+          <div style="color:#60a5fa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">${it.chapUrl ? `Chap 1: ${esc(it.chapUrl)}` : 'Chưa có Link Chap 1'}</div>
+        </div>
+      `;
+      $('clonePresetList').innerHTML = presets.map((pr) => {
+        const already = usedPresetIds.has(pr.id);
+        return `
+          <label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(30,41,59,.55);border:1px solid ${clonePickedIds.has(pr.id) ? '#6366f1' : 'var(--border)'};cursor:pointer;font-size:12.5px;">
+            <input type="checkbox" class="clone-pr-chk" value="${esc(pr.id)}" ${clonePickedIds.has(pr.id) ? 'checked' : ''} />
+            <div style="flex:1;min-width:0;">
+              <b style="color:#f1f5f9;">${esc(pr.name)}</b> ${already ? '<span class="badge b-idle" style="font-size:9.5px;margin-left:4px;">Đã có</span>' : '<span class="badge b-ok" style="font-size:9.5px;margin-left:4px;">Mới</span>'}
+              <div style="font-size:10.5px;color:#94a3b8;">Zoom ${pr.zoomPct || 110}% · ${pr.speed || 1}x${pr.lutName ? ' · ' + esc(pr.lutName) : ''}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+      const selP = $('cloneTargetProj');
+      selP.innerHTML = `<option value="">Chưa phân loại</option>` + (kcProjects || []).map((pr) => `<option value="${esc(pr)}" ${pr === (it.project || '') ? 'selected' : ''}>${esc(pr)}</option>`).join('');
+      updateCloneCountBtn();
+      $('clonePresetModal').classList.add('open');
+    }
+    const closeCloneModal = () => $('clonePresetModal').classList.remove('open');
+    $('btnCloseCloneModal').addEventListener('click', closeCloneModal);
+    $('btnCancelCloneModal').addEventListener('click', closeCloneModal);
+    $('clonePresetModal').addEventListener('click', (e) => { if (e.target === $('clonePresetModal')) closeCloneModal(); });
+    $('clonePresetList').addEventListener('change', (e) => {
+      const cb = e.target.closest('.clone-pr-chk');
+      if (!cb) return;
+      if (cb.checked) clonePickedIds.add(cb.value);
+      else clonePickedIds.delete(cb.value);
+      cb.closest('label').style.borderColor = cb.checked ? '#6366f1' : 'var(--border)';
+      updateCloneCountBtn();
+    });
+    $('btnCloneSelAll').addEventListener('click', () => {
+      clonePickedIds = new Set(presets.map((p) => p.id));
+      document.querySelectorAll('.clone-pr-chk').forEach((c) => { c.checked = true; c.closest('label').style.borderColor = '#6366f1'; });
+      updateCloneCountBtn();
+    });
+    $('btnCloneSelNone').addEventListener('click', () => {
+      clonePickedIds.clear();
+      document.querySelectorAll('.clone-pr-chk').forEach((c) => { c.checked = false; c.closest('label').style.borderColor = 'var(--border)'; });
+      updateCloneCountBtn();
+    });
+    $('btnRunClonePresets').addEventListener('click', async () => {
+      if (!cloneSrcItem || clonePickedIds.size === 0) return;
+      const btn = $('btnRunClonePresets');
+      btn.disabled = true; btn.textContent = '⏳ Đang tạo lệnh render...';
+      try {
+        const res = await api(`/api/contents/${encodeURIComponent(cloneSrcItem.itemId)}/rerender-presets`, {
+          method: 'POST',
+          body: JSON.stringify({
+            presetIds: [...clonePickedIds],
+            targetProject: $('cloneTargetProj').value || '',
+          }),
+        });
+        closeCloneModal();
+        plActiveJobId = res.job?.id || plActiveJobId;
+        toast(`🚀 Đang render thêm ${res.count} biến thể (giữ nguyên Caption & Link Chap 1)!`);
+        // Auto-refresh Kết quả & Xuất file when clone job completes
+        setTimeout(() => { if (typeof loadContents === 'function') loadContents(); }, 2500);
+      } catch (err) {
+        toast(err.message, true);
+        updateCloneCountBtn();
+      }
+    });
+
     $('btnKcAddProj').addEventListener('click', async () => {
       const name = prompt('Nhập tên dự án mới:');
       if (!name || !name.trim()) return;
@@ -5006,7 +5140,8 @@
         $('outDirSub').textContent = sysInfo.outDir || '';
         $('sysVidSize').textContent = fmtSizeSmart(sysInfo.videosSizeBytes);
         $('sysCacheSize').textContent = fmtSizeSmart(sysInfo.cacheSizeBytes);
-        $('appVer').textContent = sysInfo.version || '1.0.0';
+        $('appVer').textContent = sysInfo.version || '1.1.0';
+        if ($('sideVer')) $('sideVer').textContent = `v${sysInfo.version || '1.1.0'}`;
         $('infoFfmpeg').className = 'badge ' + (sysInfo.ffmpegReady ? 'b-ok' : 'b-err');
         $('infoWhisper').className = 'badge ' + (sysInfo.whisperReady ? 'b-ok' : 'b-err');
         $('infoEsrgan').className = 'badge ' + (sysInfo.esrganReady ? 'b-ok' : 'b-warn');
@@ -5152,8 +5287,103 @@
     });
     $('btnOpenAppRoot').addEventListener('click', () => api('/api/open-folder', { method: 'POST', body: JSON.stringify({}) }));
 
-    // GitHub Auto-Update controls
+    // GitHub Auto-Update controls (synced between Sidebar & Settings)
     let latestUpdateMeta = null;
+    function syncUpdateUi(state, msg = '', ver = '') {
+      if (ver) {
+        $('appVer').textContent = ver;
+        if ($('sideVer')) $('sideVer').textContent = `v${ver}`;
+      }
+      const badge = $('rsUpdateBadge');
+      const info = $('rsUpdateInfo');
+      const applyBtn = $('btnRsApplyUpdate');
+      const sideSt = $('sideUpdStatus');
+      const sideApply = $('btnSideApplyUpd');
+      badge.style.display = 'inline-block';
+      info.style.display = 'block';
+      if (sideSt) sideSt.style.display = 'block';
+      if (state === 'update') {
+        badge.className = 'badge b-warn';
+        badge.textContent = `Có bản mới v${latestUpdateMeta?.latestVersion || ''}`;
+        applyBtn.style.display = 'inline-block';
+        if (sideApply) sideApply.style.display = 'inline-flex';
+        if (sideSt) sideSt.innerHTML = `<span style="color:#fbbf24;font-weight:600;">🚀 Có bản mới v${esc(latestUpdateMeta?.latestVersion || '')}</span>`;
+        info.innerHTML = msg;
+      } else if (state === 'latest') {
+        badge.className = 'badge b-ok';
+        badge.textContent = 'Mới nhất';
+        applyBtn.style.display = 'none';
+        if (sideApply) sideApply.style.display = 'none';
+        if (sideSt) sideSt.innerHTML = `<span style="color:#34d399;">✅ Đang dùng bản mới nhất</span>`;
+        info.innerHTML = msg;
+      } else if (state === 'updated') {
+        badge.className = 'badge b-ok';
+        badge.textContent = `Đã lên v${ver}`;
+        applyBtn.style.display = 'none';
+        if (sideApply) sideApply.style.display = 'none';
+        if (sideSt) sideSt.innerHTML = `<span style="color:#34d399;font-weight:600;">✅ Đã cập nhật! Mở lại app</span>`;
+        info.innerHTML = msg;
+      } else if (state === 'error') {
+        if (sideSt) sideSt.innerHTML = `<span style="color:#fca5a5;">⚠ Lỗi kiểm tra</span>`;
+        info.innerHTML = `<span style="color:#fca5a5;">${esc(msg)}</span>`;
+      }
+    }
+    async function runCheckUpdate() {
+      const b1 = $('btnRsCheckUpdate');
+      const b2 = $('btnSideCheckUpd');
+      b1.disabled = true; b1.textContent = '⏳ Đang kiểm tra...';
+      if (b2) { b2.disabled = true; b2.textContent = '⏳ Đang kiểm tra...'; }
+      try {
+        const urlVal = ($('sUpdateUrl')?.value || '').trim().replace(/\/+$/, '');
+        if (urlVal && urlVal !== settings.updateUrl) {
+          settings = await api('/api/settings', { method: 'POST', body: JSON.stringify({ updateUrl: urlVal }) });
+        }
+        const res = await api('/api/check-update');
+        latestUpdateMeta = res;
+        if (res.hasUpdate) {
+          syncUpdateUi(
+            'update',
+            `<b>🚀 Đã có bản mới v${esc(res.latestVersion)}</b> (đang dùng v${esc(res.currentVersion)})<br/>${res.note ? `Nội dung: ${esc(res.note)}<br/>` : ''}<small style="color:var(--muted);">Sẽ cập nhật ${res.files?.length || 0} file code — giữ nguyên toàn bộ đăng nhập, cài đặt &amp; video.</small>`,
+            res.currentVersion
+          );
+          toast(`Có bản cập nhật mới v${res.latestVersion}!`);
+        } else {
+          syncUpdateUi(
+            'latest',
+            `✅ Bạn đang dùng phiên bản mới nhất (<b>v${esc(res.currentVersion)}</b>).`,
+            res.currentVersion
+          );
+          toast('Bạn đang dùng phiên bản mới nhất!');
+        }
+      } catch (err) {
+        syncUpdateUi('error', err.message);
+        toast(err.message, true);
+      } finally {
+        b1.disabled = false; b1.textContent = '↻ Kiểm tra cập nhật';
+        if (b2) { b2.disabled = false; b2.textContent = '↻ Kiểm tra cập nhật'; }
+      }
+    }
+    async function runApplyUpdate() {
+      const target = latestUpdateMeta?.latestVersion || '';
+      if (!confirm(`Cập nhật Reel Studio lên v${target}?\n(Toàn bộ phiên đăng nhập Chrome, cài đặt & video sẽ được GIỮ NGUYÊN và tạo bản sao lưu trong thư mục backup/.)`)) return;
+      const b1 = $('btnRsApplyUpdate');
+      const b2 = $('btnSideApplyUpd');
+      b1.disabled = true; b1.textContent = '⏳ Đang cập nhật...';
+      if (b2) { b2.disabled = true; b2.textContent = '⏳ Đang cập nhật...'; }
+      try {
+        const res = await api('/api/apply-update', { method: 'POST' });
+        syncUpdateUi(
+          'updated',
+          `✅ <b>Đã cập nhật xong từ v${esc(res.fromVersion)} → v${esc(res.toVersion)}</b> (${res.updatedCount} file).<br/>Hãy <b>đóng cửa sổ đen Reel Studio và mở lại biểu tượng Reel Studio ngoài Desktop</b> để áp dụng!`,
+          res.toVersion
+        );
+        toast(`Đã cập nhật lên v${res.toVersion}! Hãy đóng & mở lại Reel Studio.`);
+      } catch (err) {
+        toast(err.message, true);
+        b1.disabled = false; b1.textContent = '⬇ Cập nhật ngay';
+        if (b2) { b2.disabled = false; b2.textContent = '⬇ Cập nhật ngay'; }
+      }
+    }
     $('btnSaveUpdateUrl').addEventListener('click', async () => {
       try {
         const updateUrl = $('sUpdateUrl').value.trim().replace(/\/+$/, '');
@@ -5161,61 +5391,10 @@
         toast('Đã lưu link GitHub cập nhật!');
       } catch (err) { toast(err.message, true); }
     });
-    $('btnRsCheckUpdate').addEventListener('click', async () => {
-      const btn = $('btnRsCheckUpdate');
-      btn.disabled = true; btn.textContent = '⏳ Đang kiểm tra...';
-      try {
-        const urlVal = ($('sUpdateUrl').value || '').trim().replace(/\/+$/, '');
-        if (urlVal && urlVal !== settings.updateUrl) {
-          settings = await api('/api/settings', { method: 'POST', body: JSON.stringify({ updateUrl: urlVal }) });
-        }
-        const res = await api('/api/check-update');
-        latestUpdateMeta = res;
-        $('appVer').textContent = res.currentVersion;
-        const badge = $('rsUpdateBadge');
-        const info = $('rsUpdateInfo');
-        const applyBtn = $('btnRsApplyUpdate');
-        badge.style.display = 'inline-block';
-        info.style.display = 'block';
-        if (res.hasUpdate) {
-          badge.className = 'badge b-warn';
-          badge.textContent = `Có bản mới v${res.latestVersion}`;
-          applyBtn.style.display = 'inline-block';
-          info.innerHTML = `<b>🚀 Đã có bản mới v${esc(res.latestVersion)}</b> (đang dùng v${esc(res.currentVersion)})<br/>${res.note ? `Nội dung: ${esc(res.note)}<br/>` : ''}<small style="color:var(--muted);">Sẽ cập nhật ${res.files?.length || 0} file code — giữ nguyên toàn bộ đăng nhập, cài đặt &amp; video.</small>`;
-          toast(`Có bản cập nhật mới v${res.latestVersion}!`);
-        } else {
-          badge.className = 'badge b-ok';
-          badge.textContent = 'Mới nhất';
-          applyBtn.style.display = 'none';
-          info.innerHTML = `✅ Bạn đang dùng phiên bản mới nhất (<b>v${esc(res.currentVersion)}</b>).`;
-          toast('Bạn đang dùng phiên bản mới nhất!');
-        }
-      } catch (err) {
-        $('rsUpdateInfo').style.display = 'block';
-        $('rsUpdateInfo').innerHTML = `<span style="color:#fca5a5;">${esc(err.message)}</span>`;
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false; btn.textContent = '↻ Kiểm tra cập nhật';
-      }
-    });
-    $('btnRsApplyUpdate').addEventListener('click', async () => {
-      const target = latestUpdateMeta?.latestVersion || '';
-      if (!confirm(`Cập nhật Reel Studio lên v${target}?\n(Toàn bộ phiên đăng nhập Chrome, cài đặt & video sẽ được GIỮ NGUYÊN và tạo bản sao lưu trong thư mục backup/.)`)) return;
-      const btn = $('btnRsApplyUpdate');
-      btn.disabled = true; btn.textContent = '⏳ Đang cập nhật...';
-      try {
-        const res = await api('/api/apply-update', { method: 'POST' });
-        $('appVer').textContent = res.toVersion;
-        $('rsUpdateBadge').className = 'badge b-ok';
-        $('rsUpdateBadge').textContent = `Đã lên v${res.toVersion}`;
-        $('rsUpdateInfo').innerHTML = `✅ <b>Đã cập nhật xong từ v${esc(res.fromVersion)} → v${esc(res.toVersion)}</b> (${res.updatedCount} file).<br/>Hãy <b>đóng cửa sổ đen Reel Studio và mở lại biểu tượng Reel Studio ngoài Desktop</b> để áp dụng!`;
-        btn.style.display = 'none';
-        toast(`Đã cập nhật lên v${res.toVersion}! Hãy đóng & mở lại Reel Studio.`);
-      } catch (err) {
-        toast(err.message, true);
-        btn.disabled = false; btn.textContent = '⬇ Cập nhật ngay';
-      }
-    });
+    $('btnRsCheckUpdate').addEventListener('click', runCheckUpdate);
+    $('btnRsApplyUpdate').addEventListener('click', runApplyUpdate);
+    if ($('btnSideCheckUpd')) $('btnSideCheckUpd').addEventListener('click', runCheckUpdate);
+    if ($('btnSideApplyUpd')) $('btnSideApplyUpd').addEventListener('click', runApplyUpdate);
 
     function renderLogs() {
       const box = $('logBox');
@@ -5275,6 +5454,9 @@
       else jobs.unshift(j);
       renderActiveJobCard();
       renderJobsTab();
+      if (j.skipDownloadAndScrape && (j.status === 'done' || j.status === 'partial') && $('tab-results')?.classList.contains('active')) {
+        loadContents();
+      }
     });
     es.addEventListener('jobs_sync', (ev) => {
       const payload = JSON.parse(ev.data);

@@ -313,12 +313,12 @@ async function _publishToTtcStudioInner({
         const hasLinks = ta && ta.value && /https?:\/\//i.test(ta.value);
         const doneScan = /ready to import|found\s+\d+\s+chapter/i.test(txt);
         return hasLinks && doneScan;
-      }, { timeout: 60000 }).catch(async () => {
+      }, undefined, { timeout: 60000 }).catch(async () => {
         // Fallback: wait just for links to show up
         await page.waitForFunction(() => {
           const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"]');
           return Boolean(ta && ta.value && /https?:\/\//i.test(ta.value));
-        }, { timeout: 30000 });
+        }, undefined, { timeout: 45000 });
       });
       await page.waitForTimeout(800);
 
@@ -391,6 +391,7 @@ async function _publishToTtcStudioInner({
     try {
       await page.waitForFunction(
         () => !location.pathname.includes('/import') || /import\s+failed|0\s+draft\(s\)\s+created/i.test(document.body.innerText),
+        undefined,
         { timeout: 180000 }
       );
     } catch {
@@ -431,7 +432,8 @@ async function _publishToTtcStudioInner({
 
     await page.waitForFunction(
       () => /Bulk\s*Publish|confirmed\s*published/i.test(document.body.innerText) || /Bulk/i.test(location.search),
-      { timeout: 120000 }
+      undefined,
+      { timeout: 180000 }
     );
     await page.waitForTimeout(1500);
     onLog(`✅ Đã Publish ${expectedCount} bài!`);
@@ -489,7 +491,8 @@ async function _publishToTtcStudioInner({
 
       await page.waitForFunction(
         () => /DONE:.*chapter links applied|applied and verified|chapter links updated/i.test(document.body.innerText) || /DONE/i.test(location.search),
-        { timeout: 90000 }
+        undefined,
+        { timeout: 150000 }
       );
       onLog('✅ Đã nối Chapter Links xong!');
     } else {

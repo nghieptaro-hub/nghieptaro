@@ -288,7 +288,37 @@ async function enrichContentItem(it, batchId, batchDate) {
   };
 }
 
-async function buildAllContents() {
+function isJobItemComplete(job, reel, item) {
+  if (!item) return false;
+  // 1. Rendered video must succeed and exist on disk
+  if (item.status !== 'done') return false;
+  if (!item.outputPath || !fs.existsSync(item.outputPath)) return false;
+  // 2. Source Reel download must have succeeded
+  if (reel && reel.status && reel.status !== 'downloaded') return false;
+  // 3. Story/article scraping must have succeeded with content
+  const hasScraped = Boolean(
+    item.scrapedJsonPath
+    || item.scrapedTxtPath
+    || item.scrapedTitle
+    || reel?.scraped?.title
+    || reel?.scraped?.jsonPath
+  );
+  if (job?.skipDownloadAndScrape) {
+    if (!hasScraped) return false;
+  } else {
+    if (reel && reel.scrapeStatus !== 'done') return false;
+    if (!hasScraped) return false;
+  }
+  // 4. TTC Studio must not be errored/pending; if autoPublishTtc was enabled, it must have finished with Link Chap 1
+  if (reel && ['error', 'publishing', 'queued'].includes(reel.ttcStatus)) return false;
+  if (job?.autoPublishTtc) {
+    const hasChap = Boolean(String(item.chapUrl || reel?.chap1Url || '').trim());
+    if (!hasChap || (reel && reel.ttcStatus !== 'done')) return false;
+  }
+  return true;
+}
+
+async function buildAllContents({ onlyComplete = true } = {}) {
   const jobs = loadJobs();
   const manual = loadManualContents();
   const raw = [];
@@ -297,6 +327,11 @@ async function buildAllContents() {
   }
   for (const j of jobs) {
     for (const it of (j.items || [])) {
+      if (onlyComplete) {
+        const reel = (j.reels || []).find((r) => r.url === it.reelUrl)
+          || ((j.reels || []).length === 1 ? j.reels[0] : null);
+        if (!isJobItemComplete(j, reel, it)) continue;
+      }
       raw.push(enrichContentItem(it, j.id, j.createdAt));
     }
   }
@@ -736,8 +771,11 @@ async function runPipelineJob(jobId) {
   fs.mkdirSync(jobOutDir, { recursive: true });
   job.jobOutDir = jobOutDir;
 
-  // Step 1/3: Download ALL unique Reels first (with caption + source URL extraction)
+  // Step 1/3 & 2/3: Skipped cleanly for rerender-only clone jobs (reuses downloaded video, caption, scraped story & Link Chap 1!)
   const reelCache = new Map();
+  if (job.skipDownloadAndScrape) {
+    pushLog(`🎨 [Nhân bản Preset] Bỏ qua tải/cào/TTC — chỉ render ${job.items.length} biến thể và giữ nguyên caption & Link Chap 1!`, 'info', jobId);
+  } else {
   pushLog(`📥 [Bước 1/3] Bắt đầu tải ${job.reels.length} video từ link...`, 'info', jobId);
   for (let i = 0; i < job.reels.length; i++) {
     if (ctrl.cancelled) break;
@@ -934,6 +972,7 @@ async function runPipelineJob(jobId) {
       pushLog(`✅ [Bước 2/3] Hoàn tất cào báo (${scrapedDone}/${downloadedCount} thành công).`, 'info', jobId);
     }
   }
+  } // end if (!job.skipDownloadAndScrape)
 
   // Step 3/3: Render all queued items LAST with FFmpeg concurrency pool
   const renderQueue = ctrl.cancelled ? [] : job.items.filter((it) => it.status === 'queued_render');
@@ -958,8 +997,15 @@ async function runPipelineJob(jobId) {
       item.progress = 1;
       persistJob();
 
-      const outName = `${safeFileName(item.reelId || 'reel')}_${safeFileName(preset.name)}.mp4`;
-      const outPath = path.join(jobOutDir, outName);
+      const baseName = `${safeFileName(item.reelId || 'reel')}_${safeFileName(preset.name)}`;
+      let outName = `${baseName}.mp4`;
+      let outPath = path.join(jobOutDir, outName);
+      let verIdx = 2;
+      while (fs.existsSync(outPath) || renderQueue.some((q) => q.reservedOutPath === outPath)) {
+        outName = `${baseName}_v${verIdx++}.mp4`;
+        outPath = path.join(jobOutDir, outName);
+      }
+      item.reservedOutPath = outPath;
 
       try {
         let precomputedWords = null;
@@ -2172,6 +2218,120 @@ const server = http.createServer(async (req, res) => {
         pushLog(`Đang hủy job ${id}...`, 'warn', id);
       }
       return sendJson(res, 200, { ok: true });
+    }
+
+    // Clone a winning video into additional Preset variants (render ONLY — keep caption, source & Link Chap 1 untouched!)
+    const rerenderMatch = p.match(/^\/api\/contents\/([^/]+)\/rerender-presets$/);
+    if (req.method === 'POST' && rerenderMatch) {
+      const srcItemId = decodeURIComponent(rerenderMatch[1]);
+      const body = await readJsonBody(req);
+      const presetIds = Array.isArray(body.presetIds) ? body.presetIds.map(String).filter(Boolean) : [];
+      if (presetIds.length === 0) {
+        return sendJson(res, 400, { error: 'Hãy chọn ít nhất 1 Preset để nhân bản!' });
+      }
+      const allPresets = loadPresets();
+      const chosenPresets = presetIds.map((pid) => allPresets.find((x) => x.id === pid)).filter(Boolean);
+      if (chosenPresets.length === 0) {
+        return sendJson(res, 400, { error: 'Không tìm thấy Preset hợp lệ.' });
+      }
+
+      const allContents = await buildAllContents({ onlyComplete: false });
+      const src = allContents.find((x) => x.itemId === srcItemId);
+      if (!src) return sendJson(res, 404, { error: 'Không tìm thấy video gốc.' });
+
+      const useSource = src.sourceVideoPath && fs.existsSync(src.sourceVideoPath);
+      const inputVideo = useSource ? src.sourceVideoPath : (src.outputPath && fs.existsSync(src.outputPath) ? src.outputPath : '');
+      if (!inputVideo) {
+        return sendJson(res, 400, { error: 'Không tìm thấy file video nguồn trên ổ đĩa để render lại.' });
+      }
+
+      const settings = loadSettings();
+      const ts = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const jobId = `clone-${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}-${crypto.randomBytes(2).toString('hex')}`;
+      const targetProject = body.targetProject !== undefined ? String(body.targetProject || '').trim() : String(src.project || '').trim();
+      const reelId = src.reelId || path.basename(inputVideo, path.extname(inputVideo));
+      const reelUrl = src.reelUrl || '';
+      const primarySrc = (Array.isArray(src.sourceUrls) && src.sourceUrls[0]) ? src.sourceUrls[0] : '';
+
+      const newItems = chosenPresets.map((preset, idx) => ({
+        itemId: `${jobId}-${idx + 1}`,
+        id: '',
+        page: '',
+        reelId,
+        reelUrl,
+        presetId: preset.id,
+        presetName: preset.name,
+        rawCaption: src.rawCaption || '',
+        cleanCaption: src.cleanCaption || '',
+        sourceUrls: Array.isArray(src.sourceUrls) ? [...src.sourceUrls] : [],
+        sourceOrigin: src.sourceOrigin || '',
+        sourceVideoPath: inputVideo,
+        scrapedTitle: src.scrapedTitle || '',
+        chapterCount: src.chapterCount || 0,
+        scrapedJsonPath: src.scrapedJsonPath || '',
+        scrapedTxtPath: src.scrapedTxtPath || '',
+        chapUrl: src.chapUrl || '',
+        project: targetProject,
+        contentStatus: 'ready',
+        status: 'queued_render',
+        progress: 0,
+        outputPath: '',
+        error: '',
+        clonedFrom: src.itemId,
+      }));
+
+      const cloneJob = {
+        id: jobId,
+        createdAt: ts.toISOString(),
+        status: 'pending',
+        skipDownloadAndScrape: true,
+        outputDir: settings.defaultOutputDir || OUTPUTS_DIR,
+        concurrency: Math.max(1, Math.min(8, Number(body.concurrency || settings.concurrency || 2))),
+        autoScrape: false,
+        autoCommentLink: false,
+        autoPublishTtc: false,
+        pauseForReview: false,
+        maxChapters: 0,
+        targetProject,
+        presetIds: chosenPresets.map((x) => x.id),
+        reels: [{
+          url: reelUrl || inputVideo,
+          status: 'downloaded',
+          scrapeStatus: src.scrapedJsonPath ? 'done' : 'skipped',
+          ttcStatus: src.chapUrl ? 'done' : undefined,
+          chap1Url: src.chapUrl || '',
+          sourceUrl: primarySrc,
+          sourceOrigin: src.sourceOrigin || '',
+          meta: {
+            id: reelId,
+            videoPath: inputVideo,
+            cleanCaption: src.cleanCaption || '',
+            rawCaption: src.rawCaption || '',
+            sourceUrls: Array.isArray(src.sourceUrls) ? [...src.sourceUrls] : [],
+          },
+          scraped: src.scrapedTitle ? {
+            title: src.scrapedTitle,
+            chapterCount: src.chapterCount || 0,
+            totalChars: 0,
+            jsonPath: src.scrapedJsonPath || '',
+            txtPath: src.scrapedTxtPath || '',
+          } : undefined,
+        }],
+        items: newItems,
+      };
+
+      const jobs = loadJobs();
+      jobs.unshift(cloneJob);
+      saveJobs(jobs);
+      broadcast('job', cloneJob);
+      if (!useSource) {
+        pushLog(`⚠️ Không thấy video gốc — đang render biến thể từ file đã xuất: ${path.basename(inputVideo)}`, 'warn', jobId);
+      }
+      runPipelineJob(jobId).catch((err) => {
+        pushLog(`❌ Lỗi nhân bản Preset ${jobId}: ${err?.message || err}`, 'error', jobId);
+      });
+      return sendJson(res, 200, { ok: true, job: cloneJob, count: newItems.length, usedRenderedFallback: !useSource });
     }
 
     const patchItemMatch = p.match(/^\/api\/jobs\/([^/]+)\/items\/([^/]+)$/);

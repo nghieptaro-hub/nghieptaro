@@ -99,6 +99,47 @@ export function cleanCaptionText(raw, stripUrls = true) {
   return s.trim();
 }
 
+export function stripVideoMetadata(filePath, ffmpegBin = '') {
+  return new Promise((resolve) => {
+    const ff = ffmpegBin || resolveBinary('ffmpeg');
+    if (!ff || !filePath || !fs.existsSync(filePath)) return resolve({ ok: false, skipped: true });
+    const ext = path.extname(filePath) || '.mp4';
+    const tmpPath = `${filePath}.clean${ext}`;
+    const args = [
+      '-y',
+      '-i', filePath,
+      '-map', '0:v',
+      '-map', '0:a?',
+      '-map_metadata', '-1',
+      '-map_metadata:s:v', '-1',
+      '-map_metadata:s:a', '-1',
+      '-map_chapters', '-1',
+      '-fflags', '+bitexact',
+      '-c', 'copy',
+      '-movflags', '+faststart',
+      tmpPath,
+    ];
+    const c = spawn(ff, args, { windowsHide: true });
+    c.on('error', () => {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      resolve({ ok: false });
+    });
+    c.on('close', (code) => {
+      if (code === 0 && fs.existsSync(tmpPath)) {
+        try {
+          const stat = fs.statSync(tmpPath);
+          if (stat.size > 1024) {
+            fs.renameSync(tmpPath, filePath);
+            return resolve({ ok: true });
+          }
+        } catch {}
+      }
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      resolve({ ok: false });
+    });
+  });
+}
+
 export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }) {
   return new Promise((resolve, reject) => {
     const ytdlp = resolveBinary('yt-dlp');
@@ -128,7 +169,7 @@ export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }
     child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
     child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
     child.on('error', reject);
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       if (code !== 0) {
         return reject(new Error(`Tải video thất bại (yt-dlp exit ${code}): ${stderr.trim().split('\n').slice(-2).join(' | ')}`));
       }
@@ -148,6 +189,18 @@ export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }
       const sourceUrls = extractUrls(rawCaption);
       const cleanCaption = cleanCaptionText(rawCaption, true);
 
+      // Immediately strip all container & stream metadata from the downloaded source video (lossless -c copy)
+      let metadataStripped = false;
+      if (ffmpegBin) {
+        const st = await stripVideoMetadata(videoPath, ffmpegBin);
+        metadataStripped = Boolean(st.ok);
+        if (metadataStripped) {
+          onLog(`🛡 Đã xóa sạch Metadata gốc khỏi file tải về: ${path.basename(videoPath)}`);
+        } else {
+          onLog(`⚠️ Không thể xóa metadata trước khi render (sẽ vẫn xóa sạch ở bước render).`);
+        }
+      }
+
       onLog(`✅ Đã tải: ${path.basename(videoPath)} (${Math.round(Number(info.duration || 0))}s, caption ${cleanCaption.length} ký tự)`);
       resolve({
         id: String(info.id || path.basename(videoPath, path.extname(videoPath))),
@@ -158,6 +211,7 @@ export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }
         rawCaption,
         cleanCaption,
         sourceUrls,
+        metadataStripped,
         duration: Number(info.duration || 0),
         width: Number(info.width || 0),
         height: Number(info.height || 0),
