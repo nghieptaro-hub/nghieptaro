@@ -29,6 +29,7 @@ import {
   stopPosterWorker,
   stopAllPosterWorkers,
   resetPosterSheetState,
+  wipePosterAccountData,
   openPosterLogin,
   openPosterExtensions,
   loadLastBatches,
@@ -2046,7 +2047,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, started, skipped });
     }
 
-    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state)$/);
+    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state|wipe-data)$/);
     if (req.method === 'POST' && posterActMatch) {
       const name = decodeURIComponent(posterActMatch[1]);
       const action = posterActMatch[2];
@@ -2063,6 +2064,13 @@ const server = http.createServer(async (req, res) => {
           pushFbLog(name, removed ? 'Đã xóa tiến độ Sheet cũ — lần chạy tới sẽ bắt đầu từ dòng bắt đầu.' : 'Chưa có file tiến độ Sheet cũ.', 'warn');
           broadcastFbStatus();
           return sendJson(res, 200, { ok: true, removed });
+        }
+        if (action === 'wipe-data') {
+          const resWipe = wipePosterAccountData(name);
+          const summary = resWipe.cleared.length ? resWipe.cleared.join(', ') : 'không có dữ liệu cũ';
+          pushFbLog(name, `🧹 Đã xóa sạch toàn bộ dữ liệu VIA (${summary}) — Chrome sẵn sàng đăng nhập nick mới!`, 'warn');
+          broadcastFbStatus();
+          return sendJson(res, 200, resWipe);
         }
         if (action === 'login') {
           openPosterLogin(name);

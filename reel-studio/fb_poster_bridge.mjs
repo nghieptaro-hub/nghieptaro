@@ -412,6 +412,81 @@ export function resetPosterSheetState(name) {
   return false;
 }
 
+/**
+ * Completely wipe all runtime/session data for ONE VIA so a brand-new Facebook account
+ * can log into a spotless Chrome profile. Keeps the VIA slot & proxy/sheet config intact.
+ */
+export function wipePosterAccountData(name) {
+  if (activeWorkers.has(name)) {
+    throw new Error(`Hãy bấm "■ Dừng" cho "${name}" trước khi xóa dữ liệu.`);
+  }
+  const acc = loadPosterAccounts().find((a) => a.name === name);
+  if (!acc) throw new Error(`Không tìm thấy nick "${name}".`);
+
+  const cleared = [];
+
+  // 1. Chrome profile (cookies, sessions, history, cache, extensions, localStorage)
+  const profDir = getProfileDir(acc);
+  if (fs.existsSync(profDir)) {
+    try {
+      fs.rmSync(profDir, { recursive: true, force: true });
+      cleared.push('Chrome profile');
+    } catch (err) {
+      throw new Error(`Không xóa được thư mục Chrome profile của "${name}" (có thể cửa sổ Chrome đang mở — hãy đóng hẳn rồi bấm lại!). Chi tiết: ${err?.message || err}`);
+    }
+  }
+
+  // 2. Sheet progress state file
+  const sf = getStateFilePath(acc);
+  if (fs.existsSync(sf)) {
+    try { fs.unlinkSync(sf); cleared.push('tiến độ Sheet'); } catch {}
+  }
+
+  // 3. Page Check report & logs folder
+  const logsDir = path.join(POSTER_DIR, 'logs', acc.name);
+  if (fs.existsSync(logsDir)) {
+    try { fs.rmSync(logsDir, { recursive: true, force: true }); cleared.push('báo cáo Check Page & logs'); } catch {}
+  }
+
+  // 4. Saved Pages store
+  const pagesStore = loadPagesStore();
+  if (Object.prototype.hasOwnProperty.call(pagesStore, name)) {
+    delete pagesStore[name];
+    savePagesStore(pagesStore);
+    cleared.push('danh sách Page');
+  }
+
+  // 5. Last dispatch batch & queue CSV/state files for this VIA
+  const batches = loadLastBatches();
+  if (Object.prototype.hasOwnProperty.call(batches, name)) {
+    delete batches[name];
+    saveLastBatches(batches);
+  }
+  if (fs.existsSync(QUEUE_DIR)) {
+    let qCount = 0;
+    const prefix = `${name}_`;
+    for (const f of fs.readdirSync(QUEUE_DIR)) {
+      if (f.startsWith(prefix) && (f.endsWith('.csv') || f.endsWith('.state.json'))) {
+        try { fs.unlinkSync(path.join(QUEUE_DIR, f)); qCount++; } catch {}
+      }
+    }
+    if (qCount > 0) cleared.push(`${qCount} file hàng chờ`);
+  }
+
+  // 6. Posted history entries for this VIA
+  const hist = loadPostedHistory();
+  const nextHist = hist.filter((h) => h.account !== name);
+  if (nextHist.length !== hist.length) {
+    savePostedHistory(nextHist);
+    cleared.push(`${hist.length - nextHist.length} dòng lịch sử đăng`);
+  }
+
+  // 7. Cached Sheet rows for this VIA
+  _sheetRowsCache.delete(name);
+
+  return { ok: true, cleared };
+}
+
 export function spawnPosterWorker({
   name,
   extraArgs = [],

@@ -1,6 +1,6 @@
 {
-    "version":  "1.3.5",
-    "note":  "Them bo loc trang thai (Tat ca / Da dang thanh cong / Chua dang / Loi-Bo qua) + cot \u0027Trang thai\u0027 va \u0027Dang gan nhat\u0027 (ngay gio + thoi gian tuong doi) ngay trong Bang phan phoi xem truoc, cap nhat theo thoi gian thuc tu file state.",
+    "version":  "1.3.6",
+    "note":  "Them nut \u0027🧹 Xoa\u0027 tren tung the nick VIA de xoa sach toan bo du lieu (Chrome profile, cookies, dang nhap, tien ich, danh sach Page, Bao cao Check Page, tien do Sheet, file hang cho, lich su dang) de dang nhap nick moi sach se tu dau.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

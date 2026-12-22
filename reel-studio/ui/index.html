@@ -5943,6 +5943,7 @@
             <div style="display:flex;gap:4px;">
               <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="flex:1;padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
               ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch phân phối gần nhất">▶ Tiếp</button>` : ''}
+              <button type="button" class="btn-sm" data-fbact="wipe-data" data-fbname="${esc(a.name)}" title="Xóa sạch toàn bộ dữ liệu VIA này (Chrome profile, cookies, Page, Báo cáo, Tiến độ Sheet, lịch sử đăng) để đăng nhập nick mới sạch sẽ từ đầu" style="padding:3px 7px;font-size:10.5px;border-color:rgba(239,68,68,.5);color:#fca5a5;">🧹 Xóa</button>
               ${a.running ? `<button type="button" class="btn-red btn-sm" data-fbact="stop" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;">■ Dừng</button>` : ''}
             </div>
           </div>
@@ -6420,6 +6421,24 @@
           return;
         }
         if (act === 'reset-state' && !confirm(`Xóa tiến độ Google Sheet đã lưu của "${name}" để chạy lại từ dòng bắt đầu?`)) {
+          return;
+        }
+        if (act === 'wipe-data') {
+          if (!confirm(`⚠️ XÓA SẠCH TOÀN BỘ dữ liệu của "${name}"?\n\nSẽ xóa:\n• Toàn bộ Chrome profile (cookies, đăng nhập FB, lịch sử, tiện ích)\n• Danh sách Page đã nạp & Báo cáo Check Page\n• Tiến độ Google Sheet, file hàng chờ & lịch sử đăng của "${name}"\n\n(Giữ nguyên ô "${name}" và cài đặt Proxy/Sheet để bạn đăng nhập nick mới sạch sẽ ngay từ đầu.)\n\nHãy đảm bảo cửa sổ Chrome của "${name}" đã đóng trước khi bấm OK!`)) {
+            return;
+          }
+          try {
+            const res = await api(`/api/poster/accounts/${encodeURIComponent(name)}/wipe-data`, { method: 'POST' });
+            delete fbPostPagesByAcc[name];
+            if (fbPerVia && fbPerVia[name]) delete fbPerVia[name];
+            persistFbPerVia();
+            fbAssignments = fbAssignments.filter((r) => r.account !== name);
+            persistFbAssignments();
+            delete fbLiveProgress[name];
+            await loadPosterTab();
+            renderFbAssignments();
+            toast(`🧹 Đã xóa sạch dữ liệu của ${name} (${(res.cleared || []).length} mục) — sẵn sàng đăng nhập nick mới!`);
+          } catch (err) { toast(err.message, true); }
           return;
         }
         try {
