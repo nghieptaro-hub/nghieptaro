@@ -1,4 +1,6 @@
 {
+    "version":  "1.2.8",
+    "note":  "Tu dong nap cac chuong da cao san qua \u0027+ Write Article\u0027 (Save as Draft -\u003e Publish -\u003e Chapter Links) khi TTC Studio Import URL tra ve \u00270 draft(s) created, N failed\u0027 (co chong trung tieu de); loc bo nhieu \u0027No categories yet\u0027; mo rong hien thi loi TTC len 600 ky tu.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
@@ -12,7 +14,5 @@
                   "ui/index.html",
                   "Start_ReelStudio.bat",
                   "fb-reel-poster/post_reels.mjs"
-              ],
-    "version":  "1.2.3",
-    "note":  "Them day du nut dang truc tiep tu Google Sheet tren tung VIA (Chay Sheet, Test 1 bai, Kiem tra Dry-run, Thu lai dong bo qua, Reset tien do, Chay Sheet song song cac VIA da tich) + bao gom render cuon chieu v1.2.2."
+              ]
 }

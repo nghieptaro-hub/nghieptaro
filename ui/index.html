@@ -2322,6 +2322,37 @@
     </div>
   </div>
 
+  <!-- FB Poster Sheet Progress Modal -->
+  <div class="modal-bg" id="fbProgModal">
+    <div class="modal" style="max-width:860px;width:96vw;max-height:84vh;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <b id="fbProgTitle" style="font-size:15px;">📈 Tiến độ đăng Sheet</b>
+        <button type="button" class="btn-sm" id="btnCloseFbProgModal">Đóng</button>
+      </div>
+      <div id="fbProgSummary" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;"></div>
+      <div id="fbProgFilters" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+        <button type="button" class="btn-sm" data-fbprf="ALL">Tất cả</button>
+        <button type="button" class="btn-sm" data-fbprf="done">✅ Thành công</button>
+        <button type="button" class="btn-sm" data-fbprf="skipped">⚠ Bỏ qua</button>
+        <button type="button" class="btn-sm" data-fbprf="error">❌ Lỗi</button>
+      </div>
+      <div style="overflow:auto;flex:1;border:1px solid var(--border);border-radius:8px;">
+        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+          <thead>
+            <tr style="background:rgba(30,41,59,.95);position:sticky;top:0;">
+              <th style="padding:7px 9px;text-align:left;width:54px;">Dòng</th>
+              <th style="padding:7px 9px;text-align:left;width:110px;">Trạng thái</th>
+              <th style="padding:7px 9px;text-align:left;">Page URL</th>
+              <th style="padding:7px 9px;text-align:left;">Chi tiết / Lý do lỗi</th>
+              <th style="padding:7px 9px;text-align:left;width:130px;">Thời gian</th>
+            </tr>
+          </thead>
+          <tbody id="fbProgTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- FB Poster Page Check Report Modal -->
   <div class="modal-bg" id="fbPcModal">
     <div class="modal" style="max-width:1080px;width:96vw;max-height:88vh;display:flex;flex-direction:column;">
@@ -4380,7 +4411,7 @@
                 </div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
                   <button type="button" class="btn-sm" data-plttc="${idx}" data-pljid="${esc(job.id)}" ${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? 'disabled' : ''} style="background:${r.ttcStatus === 'queued' ? '#6d28d9' : '#4f46e5'};border-color:#6366f1;color:#fff;padding:4px 8px;font-size:11px;opacity:${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? '0.8' : '1'};">${r.ttcStatus === 'queued' ? '⏳ Chờ lượt TTC...' : (r.ttcStatus === 'publishing' ? '⏳ Đang đăng TTC...' : '🚀 Đăng TTC &amp; lấy Chap 1')}</button>
-                  ${r.ttcError ? `<div style="font-size:10.5px;color:#fca5a5;line-height:1.35;word-break:break-word;margin-top:2px;">${esc(r.ttcError.slice(0, 260))}</div>` : ''}
+                  ${r.ttcError ? `<div style="font-size:10.5px;color:#fca5a5;line-height:1.35;word-break:break-word;margin-top:2px;">${esc(r.ttcError.slice(0, 600))}</div>` : ''}
                 </div>
               </div>
             </div>
@@ -5766,6 +5797,13 @@
         const pc = a.pageCheckSummary;
         const pcText = pc ? `Còn: ${pc.admin ?? 0} · 🔥 Reach: ${pc.hot ?? 0} · Mất/Lỗi: ${(pc.missing ?? 0) + (pc.error ?? 0)}` : '';
         const pcBtnLabel = pc ? `📊 ${pc.admin ?? 0}✅ / ${(pc.missing ?? 0) + (pc.error ?? 0)}❌` : '📊 Báo cáo';
+        const sp = a.sheetProgress || { total: 0, done: 0, skipped: 0, error: 0 };
+        const spText = sp.total > 0
+          ? `<div data-fbact="progress" data-fbname="${esc(a.name)}" title="Bấm để xem chi tiết từng dòng thành công / bỏ qua / lỗi" style="margin-top:4px;padding:3px 6px;border-radius:6px;background:rgba(15,23,42,.85);border:1px solid ${sp.error > 0 ? 'rgba(239,68,68,.45)' : 'rgba(16,185,129,.35)'};font-size:10.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:4px;">
+               <span>Đã chạy: <b style="color:#f8fafc;">${sp.total}</b></span>
+               <span><b style="color:#34d399;">${sp.done}✅</b> · <b style="color:#fbbf24;">${sp.skipped}⚠</b> · <b style="color:#f87171;">${sp.error}❌</b></span>
+             </div>`
+          : '';
         const prog = a.running && fbLiveProgress[a.name] ? ` · ${fbLiveProgress[a.name]}` : '';
         const isActiveVia = a.name === fbCurrentPageAcc;
         return `
@@ -5781,6 +5819,7 @@
               Page: <b style="color:#e2e8f0;">${a.savedPagesCount || 0}</b> · Nghỉ ${a.delaySeconds}s · Cách ${a.minHoursBetweenPosts}h
               ${a.proxyMasked ? `<br/>Proxy: <span style="color:#7dd3fc;">${esc(a.proxyMasked)}</span>` : ''}
               ${pcText ? `<br/><span style="color:#cbd5e1;">${esc(pcText)}</span>` : ''}
+              ${spText}
             </div>
             <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
               <button type="button" class="btn-sm" data-fbact="login" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔐 Login</button>
@@ -6231,6 +6270,10 @@
           openFbPageReport(name);
           return;
         }
+        if (act === 'progress') {
+          openFbProgModal(name);
+          return;
+        }
         if (act === 'reset-state' && !confirm(`Xóa tiến độ Google Sheet đã lưu của "${name}" để chạy lại từ dòng bắt đầu?`)) {
           return;
         }
@@ -6405,6 +6448,63 @@
     if ($('btnFbRunOneVia')) $('btnFbRunOneVia').addEventListener('click', () => dispatchFbAssignments(true, false, true));
     $('btnFbRunNow').addEventListener('click', () => dispatchFbAssignments(true, false, false));
 
+    // ================= FB SHEET PROGRESS MODAL =================
+    let fbProgData = null;
+    let fbProgFilter = 'ALL';
+    async function openFbProgModal(name) {
+      fbProgFilter = 'ALL';
+      $('fbProgTitle').textContent = `📈 Tiến độ đăng Sheet — ${name}`;
+      document.querySelectorAll('#fbProgFilters [data-fbprf]').forEach((b) => {
+        b.style.background = b.dataset.fbprf === 'ALL' ? '#4f46e5' : '';
+        b.style.color = b.dataset.fbprf === 'ALL' ? '#fff' : '';
+      });
+      $('fbProgModal').classList.add('open');
+      try {
+        fbProgData = await api(`/api/poster/accounts/${encodeURIComponent(name)}/progress`);
+        renderFbProgModal();
+      } catch (err) { toast(err.message, true); }
+    }
+    function renderFbProgModal() {
+      const d = fbProgData || { total: 0, done: 0, skipped: 0, error: 0, entries: [] };
+      const kpi = (l, v, c) => `<div style="background:rgba(15,23,42,.7);border:1px solid var(--border);border-radius:8px;padding:8px 10px;"><div style="font-size:10.5px;color:var(--muted);">${l}</div><div style="font-size:18px;font-weight:700;color:${c};">${v}</div></div>`;
+      $('fbProgSummary').innerHTML = [
+        kpi('Đã chạy', d.total, '#f8fafc'),
+        kpi('✅ Thành công', d.done, '#34d399'),
+        kpi('⚠ Bỏ qua', d.skipped, '#fbbf24'),
+        kpi('❌ Lỗi', d.error, '#f87171'),
+      ].join('');
+      const rows = (d.entries || []).filter((r) => fbProgFilter === 'ALL' || r.status === fbProgFilter);
+      const tb = $('fbProgTbody');
+      if (rows.length === 0) {
+        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">Chưa có dòng nào ở mục này.</td></tr>`;
+        return;
+      }
+      tb.innerHTML = rows.map((r) => {
+        const b = r.status === 'done' ? '<span class="badge b-ok">✅ Thành công</span>'
+          : r.status === 'skipped' ? '<span class="badge b-warn">⚠ Bỏ qua</span>'
+          : '<span class="badge b-err">❌ Lỗi</span>';
+        return `<tr style="border-top:1px solid var(--border);">
+          <td style="padding:6px 9px;font-weight:600;">${esc(r.rowNum)}</td>
+          <td style="padding:6px 9px;">${b}</td>
+          <td style="padding:6px 9px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><a href="${esc(r.pageUrl)}" target="_blank" style="color:#60a5fa;text-decoration:none;">${esc(r.pageUrl)}</a></td>
+          <td style="padding:6px 9px;color:${r.status === 'error' ? '#fca5a5' : '#cbd5e1'};word-break:break-word;font-size:11px;">${esc((r.reason || '—').slice(0, 260))}</td>
+          <td style="padding:6px 9px;color:var(--muted);font-size:10.5px;">${r.finishedAt ? esc(new Date(r.finishedAt).toLocaleString('vi-VN')) : '—'}</td>
+        </tr>`;
+      }).join('');
+    }
+    $('btnCloseFbProgModal').addEventListener('click', () => $('fbProgModal').classList.remove('open'));
+    $('fbProgModal').addEventListener('click', (e) => { if (e.target === $('fbProgModal')) $('fbProgModal').classList.remove('open'); });
+    $('fbProgFilters').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fbprf]');
+      if (!b) return;
+      fbProgFilter = b.dataset.fbprf;
+      document.querySelectorAll('#fbProgFilters [data-fbprf]').forEach((x) => {
+        x.style.background = x === b ? '#4f46e5' : '';
+        x.style.color = x === b ? '#fff' : '';
+      });
+      renderFbProgModal();
+    });
+
     // ================= FB PAGE CHECK REPORT MODAL =================
     let fbPcName = '';
     let fbPcData = null;
@@ -6561,7 +6661,7 @@
       $('fbPvHistCount').textContent = fbPvHistory.length;
       const box = $('fbPvHistList');
       if (fbPvHistory.length === 0) {
-        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool lên Page này. Khi bạn phân phối qua bảng bên dưới, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
+        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool hoặc Google Sheet lên Page này. Khi đăng qua bảng phân phối hoặc <b>Chạy Sheet</b>, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
         return;
       }
       box.innerHTML = fbPvHistory.map((h, i) => `
@@ -6571,7 +6671,7 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <b style="color:#f8fafc;">${esc(h.title)}</b>
               ${h.presetName ? `<span class="badge b-idle" style="font-size:9.5px;">${esc(h.presetName)}</span>` : ''}
-              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : 'b-warn'}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : 'Đã lưu CSV'}</span>
+              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : (h.status === 'sheet_done' ? 'b-run' : 'b-warn')}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : (h.status === 'sheet_done' ? 'Đã đăng từ Sheet' : 'Đã lưu CSV')}</span>
               <small style="color:var(--muted);">${esc(h.postedAt ? new Date(h.postedAt).toLocaleString('vi-VN') : '')}</small>
             </div>
             <div style="color:#cbd5e1;margin-top:3px;max-height:34px;overflow:hidden;line-height:1.35;">${esc((h.caption || '').slice(0, 160))}</div>
@@ -6580,7 +6680,7 @@
               ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvplay="${i}" style="padding:3px 8px;font-size:10.5px;">▶ Xem</button>` : '<span class="badge b-err" style="font-size:9.5px;">Mất file video</span>'}
               ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;">🔁 Đăng lại (giữ nguyên thông tin)</button>` : ''}
               ${h.itemId ? `<button type="button" class="btn-sm" data-fbpvclone="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(139,92,246,.55);color:#ddd6fe;">🎨 Nhân bản Preset</button>` : ''}
-              <button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>
+              ${h.source === 'sheet' ? '' : `<button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>`}
             </div>
           </div>
         </div>
