@@ -10,7 +10,7 @@ import { renderWithPreset, probeVideo, resolveEsrgan } from './renderer.mjs';
 import { exportExcel, exportCsv } from './exporter.mjs';
 import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.mjs';
 import { scrapeStoryUrl } from './scraper.mjs';
-import { openTtcLogin, getTtcStatus, getTtcQueueStatus, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
+import { openTtcLogin, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
 import { openFbLogin, getFbStatus, extractLinkFromReelComments } from './fb_comments.mjs';
 import {
   isPosterAvailable,
@@ -753,7 +753,7 @@ async function runPipelineJob(jobId) {
   const job = jobs.find((j) => j.id === jobId);
   if (!job) return;
 
-  const ctrl = { cancelled: false, children: new Set() };
+  const ctrl = { cancelled: false, children: new Set(), onCancel: null };
   activeJobs.set(jobId, ctrl);
   const settings = loadSettings();
   const allPresets = loadPresets();
@@ -776,220 +776,50 @@ async function runPipelineJob(jobId) {
   fs.mkdirSync(jobOutDir, { recursive: true });
   job.jobOutDir = jobOutDir;
 
-  // Step 1/3 & 2/3: Skipped cleanly for rerender-only clone jobs (reuses downloaded video, caption, scraped story & Link Chap 1!)
-  const reelCache = new Map();
-  if (job.skipDownloadAndScrape) {
-    pushLog(`🎨 [Nhân bản Preset] Bỏ qua tải/cào/TTC — chỉ render ${job.items.length} biến thể và giữ nguyên caption & Link Chap 1!`, 'info', jobId);
-  } else {
-  pushLog(`📥 [Bước 1/3] Bắt đầu tải ${job.reels.length} video từ link...`, 'info', jobId);
-  for (let i = 0; i < job.reels.length; i++) {
-    if (ctrl.cancelled) break;
-    const reel = job.reels[i];
-    reel.status = 'downloading';
-    persistJob();
-    try {
-      const dl = await downloadReel({
-        url: reel.url,
-        outDir: path.join(DOWNLOADS_DIR, jobId),
-        cookiesPath: settings.cookiesPath || '',
-        onLog: (m) => pushLog(m, 'info', `REEL#${i + 1}`),
-      });
-      reel.status = 'downloaded';
-      reel.meta = dl;
-      reel.sourceUrl = (dl.sourceUrls && dl.sourceUrls[0]) || '';
-      reelCache.set(reel.url, dl);
-
-      // Fill downloaded video & caption metadata into all corresponding output items
-      for (const item of job.items) {
-        if (item.reelUrl === reel.url) {
-          item.reelId = dl.id;
-          item.rawCaption = dl.rawCaption;
-          item.cleanCaption = dl.cleanCaption;
-          item.sourceUrls = dl.sourceUrls;
-          item.sourceVideoPath = dl.videoPath;
-          if (job.targetProject) item.project = job.targetProject;
-          item.status = 'queued_render';
-        }
-      }
-      persistJob();
-    } catch (err) {
-      reel.status = 'error';
-      reel.error = err?.message || String(err);
-      pushLog(`❌ Lỗi tải ${reel.url}: ${reel.error}`, 'error', `REEL#${i + 1}`);
-      for (const item of job.items) {
-        if (item.reelUrl === reel.url) {
-          item.status = 'error';
-          item.error = reel.error;
-        }
-      }
-      persistJob();
-    }
-  }
-  const downloadedCount = job.reels.filter((r) => r.status === 'downloaded').length;
-  pushLog(`✅ [Bước 1/3] Hoàn tất tải video: ${downloadedCount}/${job.reels.length} thành công.`, 'info', jobId);
-
-  // Step 2/3: Scrape stories/articles (and optional headless TTC publish) for all downloaded Reels
-  if (!ctrl.cancelled && downloadedCount > 0) {
-    if (job.autoScrape !== false || job.autoPublishTtc) {
-      pushLog(`📰 [Bước 2/3] Bắt đầu cào báo${job.autoPublishTtc ? ' & đăng TTC ẩn' : ''} cho ${downloadedCount} video...`, 'info', jobId);
-    }
-    for (let i = 0; i < job.reels.length; i++) {
-      if (ctrl.cancelled) break;
-      const reel = job.reels[i];
-      if (reel.status !== 'downloaded') continue;
-      const dl = reelCache.get(reel.url) || reel.meta || {};
-      let primarySrc = unwrapRedirectUrl(reel.sourceUrl || (dl.sourceUrls && dl.sourceUrls[0]) || '');
-      if (primarySrc) reel.sourceUrl = primarySrc;
-
-      // If caption had no story/article link, automatically inspect Page owner's comments (hidden/headless)
-      if (!primarySrc && job.autoCommentLink !== false && /facebook\.com/i.test(reel.url)) {
-        if (getFbStatus().hasProfile) {
-          reel.scrapeStatus = 'scraping';
-          reel.scrapeError = 'Đang quét link dưới bình luận chủ Page...';
-          persistJob();
-          try {
-            const cmt = await extractLinkFromReelComments({
-              reelUrl: reel.url,
-              pageAuthor: dl.uploader || reel.meta?.uploader || '',
-              headless: true,
-              onLog: (m) => pushLog(m, 'info', `CMT#${i + 1}`),
-            });
-            if (cmt.ok && cmt.sourceUrl) {
-              primarySrc = cmt.sourceUrl;
-              reel.sourceUrl = primarySrc;
-              reel.sourceOrigin = cmt.authorMatched ? 'comment_author' : 'comment';
-              reel.scrapeError = '';
-              for (const item of job.items) {
-                if (item.reelUrl === reel.url) {
-                  item.sourceUrls = [primarySrc];
-                  item.sourceOrigin = reel.sourceOrigin;
-                }
-              }
-            }
-          } catch (cmtErr) {
-            pushLog(`⚠️ Quét bình luận #${i + 1} lỗi: ${cmtErr?.message || cmtErr}`, 'warn', `CMT#${i + 1}`);
-            reel.scrapeError = cmtErr?.message || String(cmtErr);
-          }
-        } else {
-          reel.scrapeError = 'Caption không có link — vào Cài đặt đăng nhập Facebook 1 lần để tự lấy link dưới bình luận chủ Page.';
-        }
-      }
-      reel.sourceUrl = primarySrc;
-
-      if (job.autoScrape !== false) {
-        if (!primarySrc) {
-          reel.scrapeStatus = 'needs_manual';
-          if (!reel.scrapeError) {
-            reel.scrapeError = 'Chưa tìm thấy link truyện/báo ở caption lẫn bình luận — hãy dán link thủ công.';
-          }
-        } else if (job.pauseForReview) {
-          reel.scrapeStatus = 'await_review';
-          reel.scrapeError = '';
-        } else {
-          reel.scrapeStatus = 'scraping';
-          persistJob();
-          try {
-            const sc = await scrapeStoryUrl({
-              url: primarySrc,
-              maxChapters: Number(job.maxChapters || 0),
-              outDir: path.join(jobOutDir, 'scraped'),
-              slug: dl.id || `reel_${i + 1}`,
-              onLog: (m) => pushLog(m, 'info', `CÀO#${i + 1}`),
-            });
-            reel.scrapeStatus = 'done';
-            reel.scraped = {
-              title: sc.title,
-              chapterCount: sc.chapterCount,
-              totalChars: sc.totalChars,
-              preview: sc.preview,
-              jsonPath: sc.jsonPath,
-              txtPath: sc.txtPath,
-            };
-            reel.scrapeError = '';
-          } catch (scErr) {
-            reel.scrapeStatus = 'needs_manual';
-            reel.scrapeError = scErr?.message || String(scErr);
-            pushLog(`⚠️ Cào link #${i + 1} cần nhập tay: ${reel.scrapeError}`, 'warn', `CÀO#${i + 1}`);
-          }
-        }
-      } else {
-        reel.scrapeStatus = 'skipped';
-      }
-
-      // Sync scraped metadata into matching output items
-      if (reel.scraped) {
-        for (const item of job.items) {
-          if (item.reelUrl === reel.url) {
-            item.scrapedTitle = reel.scraped.title;
-            item.chapterCount = reel.scraped.chapterCount;
-            item.scrapedJsonPath = reel.scraped.jsonPath;
-            item.scrapedTxtPath = reel.scraped.txtPath;
-          }
-        }
-      }
-      persistJob();
-
-      // Optional auto-publish straight to TTC Studio (queued FIFO + headless) & grab exact Chapter 1 link!
-      if (!ctrl.cancelled && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
-        const qInfo = getTtcQueueStatus();
-        reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
-        persistJob();
-        try {
-          const settingsNow = loadSettings();
-          const cms = settingsNow.cmsConfig || {};
-          const chUrls = await discoverChapterUrlsForTtc({
-            startUrl: primarySrc,
-            maxChapters: Number(job.maxChapters || 2) || 20,
-            onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
-          });
-          const pub = await publishToTtcStudio({
-            chapterUrls: chUrls,
-            storyTitle: reel.scraped?.title || '',
-            portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
-            siteId: cms.siteId || '',
-            maxChapters: Number(job.maxChapters || 20) || 20,
-            headless: true,
-            onStart: () => {
-              reel.ttcStatus = 'publishing';
-              persistJob();
-            },
-            onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
-          });
-          reel.ttcStatus = 'done';
-          reel.chap1Url = pub.chap1Url || '';
-          reel.ttcError = '';
-          for (const item of job.items) {
-            if (item.reelUrl === reel.url && pub.chap1Url) {
-              item.chapUrl = pub.chap1Url;
-            }
-          }
-          pushLog(`🎉 TTC Studio xong #${i + 1} — Link Chap 1: ${pub.chap1Url || '(trống)'}`, 'success', `TTC#${i + 1}`);
-        } catch (ttcErr) {
-          reel.ttcStatus = 'error';
-          reel.ttcError = ttcErr?.message || String(ttcErr);
-          pushLog(`⚠️ TTC Studio #${i + 1} lỗi: ${reel.ttcError}`, 'warn', `TTC#${i + 1}`);
-        }
-        persistJob();
-      }
-    }
-    if (job.autoScrape !== false || job.autoPublishTtc) {
-      const scrapedDone = job.reels.filter((r) => r.scrapeStatus === 'done').length;
-      pushLog(`✅ [Bước 2/3] Hoàn tất cào báo (${scrapedDone}/${downloadedCount} thành công).`, 'info', jobId);
-    }
-  }
-  } // end if (!job.skipDownloadAndScrape)
-
-  // Step 3/3: Render all queued items LAST with FFmpeg concurrency pool
-  const renderQueue = ctrl.cancelled ? [] : job.items.filter((it) => it.status === 'queued_render');
+  // Streaming render queue: start FFmpeg rendering IMMEDIATELY as soon as each Reel finishes Scrape (+ optional TTC)!
   const concurrency = Math.max(1, Math.min(8, Number(job.concurrency || settings.concurrency || 2)));
-  if (!ctrl.cancelled && renderQueue.length > 0) {
-    pushLog(`🎬 [Bước 3/3] Bắt đầu render ${renderQueue.length} video với ${concurrency} luồng song song...`, 'info', jobId);
-  }
+  const renderQueue = [];
+  const enqueuedItemIds = new Set();
+  const reservedOutPaths = new Set();
   const subCache = new Map(); // cache Whisper transcript per (sourceVideoPath|lang|speed)
+  let producerDone = false;
+  let renderWaiters = [];
+  const wakeRenderWorkers = () => {
+    const list = renderWaiters;
+    renderWaiters = [];
+    for (const r of list) r();
+  };
+  ctrl.onCancel = wakeRenderWorkers;
 
-  const worker = async () => {
-    while (renderQueue.length > 0 && !ctrl.cancelled) {
-      const item = renderQueue.shift();
+  const enqueueRenderForReel = (reelUrl) => {
+    if (ctrl.cancelled) return;
+    let added = 0;
+    for (const it of job.items) {
+      if (it.reelUrl === reelUrl && it.status === 'queued_render' && !enqueuedItemIds.has(it.itemId)) {
+        enqueuedItemIds.add(it.itemId);
+        renderQueue.push(it);
+        added++;
+      }
+    }
+    if (added > 0) {
+      pushLog(`🎬 Đã đưa ${added} video hoàn tất cào/TTC vào render ngay!`, 'info', jobId);
+      wakeRenderWorkers();
+    }
+  };
+
+  const nextRenderItem = async () => {
+    while (!ctrl.cancelled) {
+      if (renderQueue.length > 0) return renderQueue.shift();
+      if (producerDone) return null;
+      await new Promise((resolve) => renderWaiters.push(resolve));
+    }
+    return null;
+  };
+
+  const runRenderWorker = async () => {
+    while (!ctrl.cancelled) {
+      const item = await nextRenderItem();
+      if (!item || ctrl.cancelled) break;
       const preset = selectedPresets.find((p) => p.id === item.presetId);
       if (!preset) {
         item.status = 'error';
@@ -1006,11 +836,11 @@ async function runPipelineJob(jobId) {
       let outName = `${baseName}.mp4`;
       let outPath = path.join(jobOutDir, outName);
       let verIdx = 2;
-      while (fs.existsSync(outPath) || renderQueue.some((q) => q.reservedOutPath === outPath)) {
+      while (fs.existsSync(outPath) || reservedOutPaths.has(outPath)) {
         outName = `${baseName}_v${verIdx++}.mp4`;
         outPath = path.join(jobOutDir, outName);
       }
-      item.reservedOutPath = outPath;
+      reservedOutPaths.add(outPath);
 
       try {
         let precomputedWords = null;
@@ -1067,9 +897,274 @@ async function runPipelineJob(jobId) {
     }
   };
 
-  if (!ctrl.cancelled && renderQueue.length > 0) {
-    await Promise.all(Array.from({ length: Math.min(concurrency, renderQueue.length) }, () => worker()));
+  // Start render worker pool immediately so completed Reels render right away without waiting for slower ones!
+  const renderPoolPromise = Promise.all(Array.from({ length: concurrency }, () => runRenderWorker()));
+
+  // Step 1/3 & 2/3: Skipped cleanly for rerender-only clone jobs (reuses downloaded video, caption, scraped story & Link Chap 1!)
+  const reelCache = new Map();
+  const jobConc = concurrency;
+  if (job.skipDownloadAndScrape) {
+    pushLog(`🎨 [Nhân bản Preset] Bỏ qua tải/cào/TTC — chỉ render ${job.items.length} biến thể và giữ nguyên caption & Link Chap 1!`, 'info', jobId);
+    for (const it of job.items) {
+      if (it.status === 'queued_render' && !enqueuedItemIds.has(it.itemId)) {
+        enqueuedItemIds.add(it.itemId);
+        renderQueue.push(it);
+      }
+    }
+    wakeRenderWorkers();
+  } else {
+  const dlConc = Math.max(1, Math.min(4, jobConc, job.reels.length));
+  pushLog(`📥 [Bước 1/3] Bắt đầu tải ${job.reels.length} video song song (${dlConc} luồng)...`, 'info', jobId);
+  let dlCursor = 0;
+  const runDownloadWorker = async () => {
+    while (!ctrl.cancelled) {
+      const i = dlCursor++;
+      if (i >= job.reels.length) break;
+      const reel = job.reels[i];
+      reel.status = 'downloading';
+      persistJob();
+      try {
+        const dl = await downloadReel({
+          url: reel.url,
+          outDir: path.join(DOWNLOADS_DIR, jobId),
+          cookiesPath: settings.cookiesPath || '',
+          onLog: (m) => pushLog(m, 'info', `REEL#${i + 1}`),
+        });
+        reel.status = 'downloaded';
+        reel.meta = dl;
+        reel.sourceUrl = (dl.sourceUrls && dl.sourceUrls[0]) || '';
+        reelCache.set(reel.url, dl);
+
+        for (const item of job.items) {
+          if (item.reelUrl === reel.url) {
+            item.reelId = dl.id;
+            item.rawCaption = dl.rawCaption;
+            item.cleanCaption = dl.cleanCaption;
+            item.sourceUrls = dl.sourceUrls;
+            item.sourceVideoPath = dl.videoPath;
+            if (job.targetProject) item.project = job.targetProject;
+            item.status = 'queued_render';
+          }
+        }
+        persistJob();
+      } catch (err) {
+        reel.status = 'error';
+        reel.error = err?.message || String(err);
+        pushLog(`❌ Lỗi tải ${reel.url}: ${reel.error}`, 'error', `REEL#${i + 1}`);
+        for (const item of job.items) {
+          if (item.reelUrl === reel.url) {
+            item.status = 'error';
+            item.error = reel.error;
+          }
+        }
+        persistJob();
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: dlConc }, () => runDownloadWorker()));
+  const downloadedCount = job.reels.filter((r) => r.status === 'downloaded').length;
+  pushLog(`✅ [Bước 1/3] Hoàn tất tải video: ${downloadedCount}/${job.reels.length} thành công.`, 'info', jobId);
+
+  // Step 2/3: Parallel Scrape (up to 8 workers + 6 chapters/story) overlapped with warm single-Chrome FIFO TTC publishing!
+  if (!ctrl.cancelled && downloadedCount > 0) {
+    const readyIndices = job.reels
+      .map((r, idx) => (r.status === 'downloaded' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const scrapeConc = Math.max(1, Math.min(8, jobConc, readyIndices.length));
+    if (job.autoScrape !== false || job.autoPublishTtc) {
+      pushLog(`📰 [Bước 2/3] Cào báo song song ${scrapeConc} luồng${job.autoPublishTtc ? ' + đăng TTC gối đầu (1 phiên Chrome ấm)' : ''} cho ${downloadedCount} video...`, 'info', jobId);
+    }
+
+    let scCursor = 0;
+    const ttcPromises = [];
+
+    const runScrapeWorker = async () => {
+      while (!ctrl.cancelled) {
+        const pos = scCursor++;
+        if (pos >= readyIndices.length) break;
+        const i = readyIndices[pos];
+        const reel = job.reels[i];
+        const dl = reelCache.get(reel.url) || reel.meta || {};
+        let primarySrc = unwrapRedirectUrl(reel.sourceUrl || (dl.sourceUrls && dl.sourceUrls[0]) || '');
+        if (primarySrc) reel.sourceUrl = primarySrc;
+
+        // If caption had no story/article link, inspect Page owner's comments (FIFO-safe in fb_comments.mjs)
+        if (!primarySrc && job.autoCommentLink !== false && /facebook\.com/i.test(reel.url)) {
+          if (getFbStatus().hasProfile) {
+            reel.scrapeStatus = 'scraping';
+            reel.scrapeError = 'Đang quét link dưới bình luận chủ Page...';
+            persistJob();
+            try {
+              const cmt = await extractLinkFromReelComments({
+                reelUrl: reel.url,
+                pageAuthor: dl.uploader || reel.meta?.uploader || '',
+                headless: true,
+                onLog: (m) => pushLog(m, 'info', `CMT#${i + 1}`),
+              });
+              if (cmt.ok && cmt.sourceUrl) {
+                primarySrc = cmt.sourceUrl;
+                reel.sourceUrl = primarySrc;
+                reel.sourceOrigin = cmt.authorMatched ? 'comment_author' : 'comment';
+                reel.scrapeError = '';
+                for (const item of job.items) {
+                  if (item.reelUrl === reel.url) {
+                    item.sourceUrls = [primarySrc];
+                    item.sourceOrigin = reel.sourceOrigin;
+                  }
+                }
+              }
+            } catch (cmtErr) {
+              pushLog(`⚠️ Quét bình luận #${i + 1} lỗi: ${cmtErr?.message || cmtErr}`, 'warn', `CMT#${i + 1}`);
+              reel.scrapeError = cmtErr?.message || String(cmtErr);
+            }
+          } else {
+            reel.scrapeError = 'Caption không có link — vào Cài đặt đăng nhập Facebook 1 lần để tự lấy link dưới bình luận chủ Page.';
+          }
+        }
+        reel.sourceUrl = primarySrc;
+
+        let scrapedChapterUrls = [];
+        if (job.autoScrape !== false) {
+          if (!primarySrc) {
+            reel.scrapeStatus = 'needs_manual';
+            if (!reel.scrapeError) {
+              reel.scrapeError = 'Chưa tìm thấy link truyện/báo ở caption lẫn bình luận — hãy dán link thủ công.';
+            }
+          } else if (job.pauseForReview) {
+            reel.scrapeStatus = 'await_review';
+            reel.scrapeError = '';
+          } else {
+            reel.scrapeStatus = 'scraping';
+            persistJob();
+            try {
+              const sc = await scrapeStoryUrl({
+                url: primarySrc,
+                maxChapters: Number(job.maxChapters || 0),
+                chapterConcurrency: 6,
+                outDir: path.join(jobOutDir, 'scraped'),
+                slug: dl.id || `reel_${i + 1}`,
+                onLog: (m) => pushLog(m, 'info', `CÀO#${i + 1}`),
+              });
+              reel.scrapeStatus = 'done';
+              reel.scraped = {
+                title: sc.title,
+                chapterCount: sc.chapterCount,
+                totalChars: sc.totalChars,
+                preview: sc.preview,
+                jsonPath: sc.jsonPath,
+                txtPath: sc.txtPath,
+              };
+              scrapedChapterUrls = (sc.chapters || [])
+                .map((c) => unwrapRedirectUrl(c.url || ''))
+                .filter((u) => /^https:\/\//i.test(u));
+              reel.scrapeError = '';
+            } catch (scErr) {
+              reel.scrapeStatus = 'needs_manual';
+              reel.scrapeError = scErr?.message || String(scErr);
+              pushLog(`⚠️ Cào link #${i + 1} cần nhập tay: ${reel.scrapeError}`, 'warn', `CÀO#${i + 1}`);
+            }
+          }
+        } else {
+          reel.scrapeStatus = 'skipped';
+        }
+
+        if (reel.scraped) {
+          for (const item of job.items) {
+            if (item.reelUrl === reel.url) {
+              item.scrapedTitle = reel.scraped.title;
+              item.chapterCount = reel.scraped.chapterCount;
+              item.scrapedJsonPath = reel.scraped.jsonPath;
+              item.scrapedTxtPath = reel.scraped.txtPath;
+            }
+          }
+        }
+        persistJob();
+
+        // Overlap TTC Studio publishing into warm FIFO queue while remaining stories keep scraping in parallel!
+        if (!ctrl.cancelled && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
+          const isTree = /treeiq\.biz/i.test(primarySrc);
+          const qInfo = getTtcQueueStatus();
+          reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
+          persistJob();
+
+          const pTtc = (async () => {
+            try {
+              const settingsNow = loadSettings();
+              const cms = settingsNow.cmsConfig || {};
+              const maxCh = Number(job.maxChapters || 20) || 20;
+              // Reuse already-scraped chapter URLs for non-TreeIQ sites to avoid redundant network fetches!
+              let chUrls;
+              if (!isTree && scrapedChapterUrls.length > 0) {
+                chUrls = [...new Set(scrapedChapterUrls)].slice(0, Math.min(20, maxCh));
+                pushLog(`⚡ Dùng lại ${chUrls.length} link chương đã cào sẵn cho TTC Studio.`, 'info', `TTC#${i + 1}`);
+              } else {
+                chUrls = await discoverChapterUrlsForTtc({
+                  startUrl: primarySrc,
+                  maxChapters: maxCh,
+                  onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
+                });
+              }
+              const pub = await publishToTtcStudio({
+                chapterUrls: chUrls,
+                storyTitle: reel.scraped?.title || '',
+                portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+                siteId: cms.siteId || '',
+                maxChapters: maxCh,
+                headless: true,
+                onStart: () => {
+                  reel.ttcStatus = 'publishing';
+                  persistJob();
+                },
+                onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
+              });
+              reel.ttcStatus = 'done';
+              reel.chap1Url = pub.chap1Url || '';
+              reel.ttcError = '';
+              for (const item of job.items) {
+                if (item.reelUrl === reel.url && pub.chap1Url) {
+                  item.chapUrl = pub.chap1Url;
+                }
+              }
+              pushLog(`🎉 TTC Studio xong #${i + 1} — Link Chap 1: ${pub.chap1Url || '(trống)'}`, 'success', `TTC#${i + 1}`);
+            } catch (ttcErr) {
+              reel.ttcStatus = 'error';
+              reel.ttcError = ttcErr?.message || String(ttcErr);
+              pushLog(`⚠️ TTC Studio #${i + 1} lỗi: ${reel.ttcError}`, 'warn', `TTC#${i + 1}`);
+            }
+            persistJob();
+            enqueueRenderForReel(reel.url);
+          })();
+          ttcPromises.push(pTtc);
+        } else if (!ctrl.cancelled) {
+          // No TTC publish pending for this Reel — start rendering immediately!
+          enqueueRenderForReel(reel.url);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: scrapeConc }, () => runScrapeWorker()));
+    if (ttcPromises.length > 0) {
+      await Promise.allSettled(ttcPromises);
+    }
+    if (job.autoScrape !== false || job.autoPublishTtc) {
+      const scrapedDone = job.reels.filter((r) => r.scrapeStatus === 'done').length;
+      pushLog(`✅ [Bước 2/3] Hoàn tất cào báo (${scrapedDone}/${downloadedCount} thành công).`, 'info', jobId);
+    }
   }
+  } // end if (!job.skipDownloadAndScrape)
+
+  // Flush any remaining queued_render items (e.g. if Step 2 was skipped) and wait for all render workers to drain
+  if (!ctrl.cancelled) {
+    for (const it of job.items) {
+      if (it.status === 'queued_render' && !enqueuedItemIds.has(it.itemId)) {
+        enqueuedItemIds.add(it.itemId);
+        renderQueue.push(it);
+      }
+    }
+  }
+  producerDone = true;
+  wakeRenderWorkers();
+  await renderPoolPromise;
 
   // Auto-export Excel + CSV into job folder when finished
   const doneItems = job.items.filter((it) => it.status === 'done');
@@ -2275,10 +2370,27 @@ const server = http.createServer(async (req, res) => {
       const ctrl = activeJobs.get(id);
       if (ctrl) {
         ctrl.cancelled = true;
+        if (typeof ctrl.onCancel === 'function') ctrl.onCancel();
         for (const c of ctrl.children) killProc(c);
+        closeSharedTtcContext().catch(() => {});
         pushLog(`Đang hủy job ${id}...`, 'warn', id);
+      } else {
+        pushLog(`Đã gỡ trạng thái "Đang chạy" bị treo của job ${id} — bạn có thể bấm 🗑 để xóa.`, 'warn', id);
       }
-      return sendJson(res, 200, { ok: true });
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === id);
+      if (job) {
+        job.status = 'cancelled';
+        job.finishedAt = job.finishedAt || new Date().toISOString();
+        for (const it of (job.items || [])) {
+          if (it.status === 'pending' || it.status === 'queued_render' || it.status === 'rendering') {
+            it.status = 'cancelled';
+          }
+        }
+        saveJobs(jobs);
+        broadcast('job', job);
+      }
+      return sendJson(res, 200, { ok: true, job: job || null });
     }
 
     // Clone a winning video into additional Preset variants (render ONLY — keep caption, source & Link Chap 1 untouched!)
@@ -2745,6 +2857,28 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 500, { error: err?.message || String(err) });
   }
 });
+
+// Recover any stale "running" jobs left behind after a server restart/update
+try {
+  const bootJobs = loadJobs();
+  let fixedStale = 0;
+  for (const bj of bootJobs) {
+    if (bj && bj.status === 'running') {
+      bj.status = 'cancelled';
+      bj.finishedAt = bj.finishedAt || new Date().toISOString();
+      for (const it of (bj.items || [])) {
+        if (it.status === 'rendering' || it.status === 'queued_render' || it.status === 'pending') {
+          it.status = 'cancelled';
+        }
+      }
+      fixedStale++;
+    }
+  }
+  if (fixedStale > 0) {
+    saveJobs(bootJobs);
+    console.log(`[Reel Studio] Đã tự gỡ trạng thái treo cho ${fixedStale} job cũ.`);
+  }
+} catch {}
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n================================================`);

@@ -68,6 +68,62 @@ export async function enqueueTtcTask(fn, onLog = () => {}) {
   }
 }
 
+// Warm reusable headless Chrome context so consecutive TTC publishes skip 5–8s startup each time!
+let _sharedTtcCtx = null;
+let _sharedTtcIdleTimer = null;
+
+function clearSharedIdleTimer() {
+  if (_sharedTtcIdleTimer) {
+    clearTimeout(_sharedTtcIdleTimer);
+    _sharedTtcIdleTimer = null;
+  }
+}
+
+export async function closeSharedTtcContext() {
+  clearSharedIdleTimer();
+  const c = _sharedTtcCtx;
+  _sharedTtcCtx = null;
+  if (c) {
+    await c.close().catch(() => {});
+  }
+}
+
+function scheduleSharedIdleClose() {
+  clearSharedIdleTimer();
+  if (_ttcPending > 1) return; // more articles right behind in queue — keep Chrome warm!
+  _sharedTtcIdleTimer = setTimeout(() => {
+    if (!_ttcActive && _ttcPending === 0) {
+      closeSharedTtcContext().catch(() => {});
+    }
+  }, 90000);
+}
+
+async function getOrLaunchSharedTtcContext(headless = true) {
+  clearSharedIdleTimer();
+  if (_sharedTtcCtx) {
+    try {
+      // Probe if context is still alive
+      _sharedTtcCtx.pages();
+      return _sharedTtcCtx;
+    } catch {
+      _sharedTtcCtx = null;
+    }
+  }
+  fs.mkdirSync(TTC_PROFILE_DIR, { recursive: true });
+  const exe = findChromeExe();
+  const ctx = await chromium.launchPersistentContext(TTC_PROFILE_DIR, {
+    executablePath: exe,
+    headless,
+    viewport: { width: 1366, height: 860 },
+    args: ['--no-first-run', '--no-default-browser-check'],
+  });
+  ctx.on('close', () => {
+    if (_sharedTtcCtx === ctx) _sharedTtcCtx = null;
+  });
+  _sharedTtcCtx = ctx;
+  return ctx;
+}
+
 export async function openTtcLogin({
   portalUrl = 'https://cms.ttcnetwork.site',
   onLog = () => {},
@@ -76,6 +132,8 @@ export async function openTtcLogin({
   if (_ttcActive || _ttcPending > 0) {
     throw new Error('TTC Studio đang chạy đăng bài tự động — vui lòng chờ hoàn tất rồi mới mở cửa sổ đăng nhập.');
   }
+  // Close warm hidden context first so Chrome profile lock is released cleanly!
+  await closeSharedTtcContext();
   fs.mkdirSync(TTC_PROFILE_DIR, { recursive: true });
   const base = normalizeBase(portalUrl);
   const exe = findChromeExe();
@@ -294,18 +352,15 @@ async function _publishToTtcStudioInner({
   const base = normalizeBase(portalUrl);
   const domainQuery = siteId ? `?domain=${encodeURIComponent(String(siteId).trim())}` : '';
 
-  fs.mkdirSync(TTC_PROFILE_DIR, { recursive: true });
-  const exe = findChromeExe();
   let ctx = null;
+  let page = null;
+  let reused = false;
   try {
-    ctx = await chromium.launchPersistentContext(TTC_PROFILE_DIR, {
-      executablePath: exe,
-      headless,
-      viewport: { width: 1366, height: 860 },
-      args: ['--no-first-run', '--no-default-browser-check'],
-    });
-    const page = ctx.pages()[0] || (await ctx.newPage());
+    reused = Boolean(_sharedTtcCtx);
+    ctx = await getOrLaunchSharedTtcContext(headless);
+    page = await ctx.newPage();
     page.setDefaultTimeout(30000);
+    if (reused) onLog('⚡ Tái sử dụng phiên Chrome TTC đang mở sẵn (tăng tốc).');
 
     // Auto-accept TTC Studio confirm/alert dialogs ("Import N unique article URLs as Drafts?", "Update these published articles?", etc.)
     page.on('dialog', async (dialog) => {
@@ -318,7 +373,7 @@ async function _publishToTtcStudioInner({
     const importUrl = `${base}/partner/yield/import${domainQuery}`;
     onLog(`Đang mở TTC Studio Import: ${importUrl}`);
     await page.goto(importUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForTimeout(1200);
+    await page.waitForSelector('select[name="domain"], input[type="password"]', { timeout: 15000 }).catch(() => {});
 
     const curUrl = page.url();
     const hasLogin = await page.locator('input[type="password"]').count().catch(() => 0);
@@ -677,8 +732,10 @@ async function _publishToTtcStudioInner({
       count: expectedCount,
     };
   } finally {
-    if (ctx) {
-      await ctx.close().catch(() => {});
+    // Close only this article's tab so the shared warm Chrome session stays ready for the next article!
+    if (page && !page.isClosed()) {
+      await page.close().catch(() => {});
     }
+    scheduleSharedIdleClose();
   }
 }
