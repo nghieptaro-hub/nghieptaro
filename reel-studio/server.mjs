@@ -2105,7 +2105,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/poster/pages/history') {
       const pageUrl = String(url.searchParams.get('pageUrl') || '').trim();
       if (!pageUrl) return sendJson(res, 400, { error: 'Thiếu pageUrl.' });
-      return sendJson(res, 200, getPagePostedHistory(pageUrl));
+      return sendJson(res, 200, await getPagePostedHistory(pageUrl));
     }
 
     const delHistMatch = p.match(/^\/api\/poster\/pages\/history\/([^/]+)$/);

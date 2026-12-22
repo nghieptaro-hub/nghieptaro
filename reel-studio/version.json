@@ -1,4 +1,6 @@
 {
+    "version":  "1.2.6",
+    "note":  "Sua loi \u0027Khong thay bai Draft nao de Publish sau khi Import\u0027 tren TTC Studio: tu xoa bo loc an, thu tai lai \u0026 quet them All assigned websites, tranh bam dao nguoc tick, va bao dung ly do/banner that tu TTC kem chup anh ttc_error.png.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
@@ -12,7 +14,5 @@
                   "ui/index.html",
                   "Start_ReelStudio.bat",
                   "fb-reel-poster/post_reels.mjs"
-              ],
-    "version":  "1.2.4",
-    "note":  "Hien thi tien do dang Sheet truc tiep tren tung the VIA (Da chay / Thanh cong / Bo qua / Loi) + modal xem chi tiet tung dong va ly do loi theo thoi gian thuc."
+              ]
 }

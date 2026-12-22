@@ -386,20 +386,21 @@ async function _publishToTtcStudioInner({
     const domainSel = page.locator('select[name="domain"]').first();
     if (await domainSel.count()) {
       const opts = await domainSel.locator('option').evaluateAll((els) => els.map((o) => ({ v: o.value, t: (o.textContent || '').trim() })));
+      const realOpts = opts.filter((o) => o.v && o.v !== 'all');
       if (resolvedSiteId) {
-        const hit = opts.find((o) => o.v === resolvedSiteId || o.t.includes(resolvedSiteId));
+        const hit = realOpts.find((o) => o.v === resolvedSiteId || o.t.toLowerCase().includes(resolvedSiteId.toLowerCase()));
         if (hit) {
           await domainSel.selectOption(hit.v).catch(() => {});
           resolvedSiteId = hit.v;
           onLog(`Site đích: ${hit.t} (ID: ${hit.v})`);
-        } else if (opts[0]?.v) {
-          await domainSel.selectOption(opts[0].v).catch(() => {});
-          resolvedSiteId = opts[0].v;
-          onLog(`Không thấy site ID "${siteId}" — tự dùng: ${opts[0].t} (ID: ${opts[0].v})`);
+        } else if (realOpts[0]?.v) {
+          await domainSel.selectOption(realOpts[0].v).catch(() => {});
+          resolvedSiteId = realOpts[0].v;
+          onLog(`Không thấy site ID "${siteId}" — tự dùng: ${realOpts[0].t} (ID: ${realOpts[0].v})`);
         }
-      } else if (opts[0]?.v) {
-        resolvedSiteId = opts[0].v;
-        onLog(`Site đích: ${opts[0].t} (ID: ${opts[0].v})`);
+      } else if (realOpts[0]?.v) {
+        resolvedSiteId = realOpts[0].v;
+        onLog(`Site đích: ${realOpts[0].t} (ID: ${realOpts[0].v})`);
       }
     }
     const qDomain = resolvedSiteId ? `?domain=${encodeURIComponent(resolvedSiteId)}` : '';
@@ -626,15 +627,140 @@ async function _publishToTtcStudioInner({
       throw new Error(`TTC Studio không chuyển trang sau khi bấm Import${statusPart}${banner ? `: ${banner.slice(0, 220)}` : ` (URL: ${page.url()}).`}`);
     }
     await page.waitForTimeout(1500);
-    onLog('✅ Đã import xong thành Draft trên TTC Studio.');
 
-    // 3. Click "Select visible drafts" & "Publish selected (N)"
-    const selDraftsBtn = page.getByRole('button', { name: /Select visible drafts/i });
-    await selDraftsBtn.waitFor({ state: 'visible', timeout: 20000 });
-    await selDraftsBtn.click();
-    await page.waitForTimeout(600);
+    // 3. Read All Articles page carefully (banners, domain, draft rows) with retries for delayed writes or domain mismatch
+    const readArticlesState = async () => page.evaluate(() => {
+      const checks = [...document.querySelectorAll('.yield-row-select')];
+      const visibleChecks = checks.filter((c) => !c.closest('tr')?.hidden);
+      const checkedChecks = checks.filter((c) => c.checked);
+      const domainSelEl = document.querySelector('select[name="domain"]');
+      const bannerEls = [...document.querySelectorAll('.yield-warning, .yield-notice, .alert, .error, .flash, .notice, .studio-notice, [role="alert"], [role="status"]')];
+      const banners = [];
+      for (const el of bannerEls) {
+        if (el.closest('[hidden]') || el.hidden) continue;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length < 4) continue;
+        if (/select drafts only|no pages scanned yet|review the chapter list|paste an article url/i.test(txt)) continue;
+        if (!banners.includes(txt)) banners.push(txt);
+      }
+      const rows = document.querySelectorAll('table tbody tr').length;
+      return {
+        url: location.href,
+        totalRows: rows,
+        draftCount: checks.length,
+        visibleDraftCount: visibleChecks.length,
+        checkedCount: checkedChecks.length,
+        selectedDomain: domainSelEl ? String(domainSelEl.value || '') : '',
+        banners: banners.slice(0, 3),
+        hasSelectBtn: Boolean(document.querySelector('[data-studio-select-drafts]')),
+      };
+    }).catch(() => ({ url: page.url(), totalRows: 0, draftCount: 0, visibleDraftCount: 0, checkedCount: 0, selectedDomain: '', banners: [], hasSelectBtn: false }));
 
-    const bulkPubBtn = page.getByRole('button', { name: /Publish selected/i }).first();
+    const clearClientFiltersIfNeeded = async () => {
+      await page.evaluate(() => {
+        const searchEl = document.querySelector('[data-yield-search]');
+        if (searchEl && searchEl.value) {
+          searchEl.value = '';
+          searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        // Reset unnamed client filter dropdowns (status / moderation / chapter) back to "" (All)
+        document.querySelectorAll('select').forEach((sel) => {
+          if (sel.name === 'domain' || sel.name === 'per_page') return;
+          if (sel.value && [...sel.options].some((o) => o.value === '')) {
+            sel.value = '';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
+      }).catch(() => {});
+    };
+
+    const targetArticlesUrl = `${base}/partner/yield?tab=articles${qDomain ? '&' + qDomain.slice(1) : ''}`;
+    let artState = await readArticlesState();
+    let capturedBanner = artState.banners.join(' | ');
+    if (capturedBanner) onLog(`Thông báo TTC Studio: ${capturedBanner.slice(0, 220)}`);
+
+    // If we aren't even on All Articles table (or redirected to a different page), navigate explicitly
+    if (!artState.hasSelectBtn && artState.draftCount === 0) {
+      await page.goto(targetArticlesUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForTimeout(1500);
+      artState = await readArticlesState();
+      if (!capturedBanner && artState.banners.length) {
+        capturedBanner = artState.banners.join(' | ');
+        onLog(`Thông báo TTC Studio: ${capturedBanner.slice(0, 220)}`);
+      }
+    }
+
+    // Retry loading All Articles in case newly imported drafts appear slightly after redirect or were hidden by filters
+    let seriesQDomain = qDomain;
+    const tryUrls = [targetArticlesUrl, targetArticlesUrl];
+    if (resolvedSiteId) {
+      tryUrls.push(`${base}/partner/yield?tab=articles&domain=all`);
+    }
+    for (let attempt = 0; artState.draftCount === 0 && attempt < tryUrls.length; attempt++) {
+      await clearClientFiltersIfNeeded();
+      await page.waitForTimeout(300);
+      artState = await readArticlesState();
+      if (artState.draftCount > 0) break;
+
+      const uTry = tryUrls[attempt];
+      const isAllFallback = uTry.includes('domain=all');
+      onLog(isAllFallback
+        ? 'Chưa thấy Draft ở site đã chọn — kiểm tra thêm "All assigned websites"...'
+        : `Chưa thấy Draft trên trang (lần ${attempt + 1}) — tải lại All Articles sau 2s...`);
+      await page.waitForTimeout(2000);
+      await page.goto(uTry, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForTimeout(1200);
+      artState = await readArticlesState();
+      if (!capturedBanner && artState.banners.length) {
+        capturedBanner = artState.banners.join(' | ');
+        onLog(`Thông báo TTC Studio: ${capturedBanner.slice(0, 220)}`);
+      }
+      if (isAllFallback && artState.draftCount > 0) {
+        seriesQDomain = '';
+        onLog(`✅ Thấy ${artState.draftCount} Draft trong "All assigned websites" (có thể site đích mặc định khác với cấu hình).`);
+      }
+    }
+
+    // If still 0 drafts, fail with the EXACT TTC Studio banner / context + screenshot
+    if (artState.draftCount === 0) {
+      const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
+      fs.mkdirSync(path.dirname(errShot), { recursive: true });
+      await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+      const bannerTxt = capturedBanner ? ` — TTC báo: "${capturedBanner.slice(0, 240)}"` : '';
+      const metaTxt = ` [HTTP ${importPostStatus || '?'}, site=${resolvedSiteId || 'auto'}, rows=${artState.totalRows}, url=${artState.url}]`;
+      throw new Error(
+        `Không thấy bài Draft nào để Publish sau khi Import${bannerTxt}${metaTxt}. ` +
+        'Thường do: (1) link đã từng Import/trùng nội dung, (2) web nguồn chặn TTC Studio cào nội dung, hoặc (3) sai Target website/Site ID.'
+      );
+    }
+
+    onLog(`✅ Thấy ${artState.draftCount} bài Draft trên TTC Studio.`);
+    await clearClientFiltersIfNeeded();
+
+    // Select drafts safely (never accidentally toggle OFF already-checked drafts!)
+    if (artState.checkedCount === 0) {
+      const selDraftsBtn = page.locator('[data-studio-select-drafts]').first();
+      if (await selDraftsBtn.isVisible().catch(() => false)) {
+        await selDraftsBtn.click();
+        await page.waitForTimeout(500);
+      }
+    }
+
+    // Fallback: tick draft checkboxes directly if button didn't select any
+    let selectedNow = await page.locator('.yield-row-select:checked').count().catch(() => 0);
+    if (selectedNow === 0) {
+      const allDraftCbs = page.locator('.yield-row-select');
+      const avail = await allDraftCbs.count().catch(() => 0);
+      const take = Math.min(20, avail);
+      for (let i = 0; i < take; i++) {
+        await allDraftCbs.nth(i).check().catch(() => {});
+      }
+      await page.waitForTimeout(400);
+      selectedNow = await page.locator('.yield-row-select:checked').count().catch(() => 0);
+    }
+
+    const bulkPubBtn = page.locator('#yield-bulk-submit').or(page.getByRole('button', { name: /Publish selected/i })).first();
+    await bulkPubBtn.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
     const pubLabel = (await bulkPubBtn.textContent().catch(() => '')).trim();
     const mCnt = pubLabel.match(/\((\d+)\)/);
     const importedExpected = expectedCount;
@@ -644,10 +770,15 @@ async function _publishToTtcStudioInner({
         onLog(`⚠️ Phát hiện ${visibleDrafts} bản nháp (nhiều hơn ${importedExpected} chương vừa import) — có thể có bài nháp cũ còn sót trên TTC Studio.`);
       }
       expectedCount = visibleDrafts;
+    } else if (selectedNow > 0) {
+      expectedCount = selectedNow;
     }
 
-    if (!(await bulkPubBtn.isVisible().catch(() => false)) || (mCnt && Number(mCnt[1]) === 0)) {
-      throw new Error('Không thấy bài Draft nào để Publish sau khi Import.');
+    if (!(await bulkPubBtn.isVisible().catch(() => false)) || !(await bulkPubBtn.isEnabled().catch(() => false)) || (mCnt && Number(mCnt[1]) === 0)) {
+      const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
+      fs.mkdirSync(path.dirname(errShot), { recursive: true });
+      await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+      throw new Error(`Không kích hoạt được nút Publish sau khi chọn ${selectedNow} Draft (${pubLabel || 'ẩn'}).`);
     }
     onLog(`Đang bấm "${pubLabel}"...`);
     await bulkPubBtn.click({ noWaitAfter: true, timeout: 30000 });
@@ -665,7 +796,7 @@ async function _publishToTtcStudioInner({
 
     // 4. Link Chapters via Chapter Links (if >= 2 chapters)
     if (expectedCount >= 2) {
-      await page.goto(`${base}/partner/yield/series${qDomain}`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${base}/partner/yield/series${seriesQDomain}`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(1400);
 
       // Tick top N article checkboxes (exact name="articles")

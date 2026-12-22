@@ -6661,7 +6661,7 @@
       $('fbPvHistCount').textContent = fbPvHistory.length;
       const box = $('fbPvHistList');
       if (fbPvHistory.length === 0) {
-        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool lên Page này. Khi bạn phân phối qua bảng bên dưới, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
+        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool hoặc Google Sheet lên Page này. Khi đăng qua bảng phân phối hoặc <b>Chạy Sheet</b>, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
         return;
       }
       box.innerHTML = fbPvHistory.map((h, i) => `
@@ -6671,7 +6671,7 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <b style="color:#f8fafc;">${esc(h.title)}</b>
               ${h.presetName ? `<span class="badge b-idle" style="font-size:9.5px;">${esc(h.presetName)}</span>` : ''}
-              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : 'b-warn'}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : 'Đã lưu CSV'}</span>
+              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : (h.status === 'sheet_done' ? 'b-run' : 'b-warn')}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : (h.status === 'sheet_done' ? 'Đã đăng từ Sheet' : 'Đã lưu CSV')}</span>
               <small style="color:var(--muted);">${esc(h.postedAt ? new Date(h.postedAt).toLocaleString('vi-VN') : '')}</small>
             </div>
             <div style="color:#cbd5e1;margin-top:3px;max-height:34px;overflow:hidden;line-height:1.35;">${esc((h.caption || '').slice(0, 160))}</div>
@@ -6680,7 +6680,7 @@
               ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvplay="${i}" style="padding:3px 8px;font-size:10.5px;">▶ Xem</button>` : '<span class="badge b-err" style="font-size:9.5px;">Mất file video</span>'}
               ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;">🔁 Đăng lại (giữ nguyên thông tin)</button>` : ''}
               ${h.itemId ? `<button type="button" class="btn-sm" data-fbpvclone="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(139,92,246,.55);color:#ddd6fe;">🎨 Nhân bản Preset</button>` : ''}
-              <button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>
+              ${h.source === 'sheet' ? '' : `<button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>`}
             </div>
           </div>
         </div>
