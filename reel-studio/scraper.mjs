@@ -89,21 +89,49 @@ function extractChapterLinks(html, baseUrl) {
 }
 
 function detectNextPageUrl(html, baseUrl) {
+  let baseOrigin = '';
+  try { baseOrigin = new URL(baseUrl).origin; } catch {}
+  const cleanBase = String(baseUrl || '').split('#')[0].replace(/\/+$/, '');
+
   const relNext = html.match(/<link[^>]+rel=["']next["'][^>]+href=["']([^"']+)["']/i)
     || html.match(/<a[^>]+rel=["']next["'][^>]+href=["']([^"']+)["']/i);
   if (relNext) {
-    try { return new URL(decodeHtmlEntities(relNext[1]), baseUrl).href; } catch {}
+    try {
+      const u = new URL(decodeHtmlEntities(relNext[1]), baseUrl).href;
+      if ((!baseOrigin || u.startsWith(baseOrigin)) && u.split('#')[0].replace(/\/+$/, '') !== cleanBase) {
+        return u;
+      }
+    } catch {}
   }
+
+  const normalizeNavLabel = (raw) => stripTagsToText(raw)
+    .replace(/\n+/g, ' ')
+    .replace(/[→➡➔➜▸▶›»<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  const isNextLabel = (txt) => (
+    /^(next|next chapter|next part|next episode|next page|continue reading|read next|chương sau|chương tiếp|phần sau|phần tiếp|tiếp theo)$/.test(txt)
+    || /^next\s*[:\-–—]\s*(chapter|part|episode|ch\.?|chương|phần|\d+)\b/.test(txt)
+    || /^next\s+(chapter|part|episode|chương|phần)\s*\d*\b/.test(txt)
+    || /^continue\s+to\s+(part|chapter|episode|chương|phần)\b/.test(txt)
+  );
+
   const re = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
-    const txt = stripTagsToText(m[2]).trim().toLowerCase();
-    if (/^(next|next chapter|next page|chương sau|chương tiếp|tiếp theo|›|»|>)$/i.test(txt)) {
-      try {
-        const u = new URL(decodeHtmlEntities(m[1]), baseUrl).href;
-        if (u !== baseUrl) return u;
-      } catch {}
-    }
+    const rawHref = decodeHtmlEntities(m[1]).trim();
+    if (!rawHref || /^(javascript:|mailto:|tel:)/i.test(rawHref)) continue;
+    const txt = normalizeNavLabel(m[2]);
+    if (!txt || !isNextLabel(txt)) continue;
+    try {
+      const uObj = new URL(rawHref, baseUrl);
+      if (baseOrigin && uObj.origin !== baseOrigin) continue;
+      if (/\/(tag|category|author|terms|privacy|contact)\//i.test(uObj.pathname)) continue;
+      const u = uObj.href;
+      if (u.split('#')[0].replace(/\/+$/, '') !== cleanBase) return u;
+    } catch {}
   }
   return '';
 }

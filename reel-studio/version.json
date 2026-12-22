@@ -1,6 +1,6 @@
 {
-    "version":  "1.3.0",
-    "note":  "Gioi han cung toi da 20 chapter cho MOI link bao/truyen o tat ca cac buoc (cao truyen, TreeIQ, TTC Studio Import, Write Article fallback, va dropdown mac dinh \u0027Toi da 20 chuong\u0027) de tranh loi khi bai co tren 20 chapter.",
+    "version":  "1.3.4",
+    "note":  "Sua loi nghiem trong khi gop chuong TTC Studio: KHONG bam \u0027Select visible drafts\u0027 chon 20 bai nua — chi chon DUNG so chuong cua bai bao hien tai (sap xep theo ID moi nhat) va khoa chon theo dung ID bai vua dang o buoc Chapter Links de khong bao gio gop lan bai bao khac.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

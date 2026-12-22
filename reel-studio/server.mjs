@@ -89,7 +89,8 @@ const ALLOWED_UPDATE_FILES = [
 function loadLocalVersion() {
   if (!fs.existsSync(VERSION_FILE)) return { version: '1.1.0', note: '' };
   try {
-    const d = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
+    const raw = fs.readFileSync(VERSION_FILE, 'utf8').replace(/^\uFEFF/, '');
+    const d = JSON.parse(raw);
     return d && d.version ? d : { version: '1.1.0', note: '' };
   } catch {
     return { version: '1.1.0', note: '' };
@@ -126,7 +127,8 @@ async function fetchRemoteVersion() {
   if (!res.ok) {
     throw new Error(`Chưa tải được version.json từ GitHub (HTTP ${res.status}). Hãy đảm bảo đã upload thư mục "reel-studio" lên repo.`);
   }
-  const remote = await res.json();
+  const rawTxt = (await res.text()).replace(/^\uFEFF/, '');
+  const remote = JSON.parse(rawTxt);
   if (!remote || !remote.version) {
     throw new Error('File version.json trên GitHub không hợp lệ.');
   }
@@ -573,6 +575,7 @@ function loadSettings() {
     cookiesPath: '',
     fbPosterFormat: true,
     updateUrl: DEFAULT_UPDATE_URL,
+    autoUpdate: true,
     cmsConfig: {
       type: 'ttc_studio',
       portalUrl: '',
@@ -1297,8 +1300,20 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      });
       return res.end(fs.readFileSync(UI_FILE, 'utf8'));
+    }
+
+    if (req.method === 'GET' && p === '/api/version') {
+      const lv = loadLocalVersion();
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      return res.end(JSON.stringify({ version: lv.version, note: lv.note || '' }));
     }
 
     if (req.method === 'GET' && p === '/api/events') {
@@ -1309,6 +1324,7 @@ const server = http.createServer(async (req, res) => {
       });
       sseClients.add(res);
       res.write(`event: init\ndata: ${JSON.stringify({
+        version: loadLocalVersion().version,
         presets: loadPresets(),
         luts: loadLuts(),
         fonts: loadFonts(),
@@ -1408,26 +1424,28 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === 'POST' && p === '/api/apply-update') {
+    // Shared safe update applier (used by both manual POST /api/apply-update and automatic background updater)
+    let _autoUpdateInFlight = false;
+    function getUpdateBusyReason() {
       if (activeJobs.size > 0) {
-        return sendJson(res, 409, { error: 'Đang có job Auto Pipeline chạy — hãy chờ xong hoặc Hủy Job trước khi cập nhật.' });
+        return 'Đang có job Auto Pipeline chạy — hãy chờ xong hoặc Hủy Job trước khi cập nhật.';
       }
       const ttcQ = getTtcQueueStatus();
       const fbQ = getFbStatus().queue;
       if (ttcQ.active || ttcQ.total > 0 || fbQ.active || fbQ.total > 0) {
-        return sendJson(res, 409, { error: 'Đang có tác vụ TTC Studio / quét bình luận FB chạy — hãy chờ xong rồi mới cập nhật.' });
+        return 'Đang có tác vụ TTC Studio / quét bình luận FB chạy — hãy chờ xong rồi mới cập nhật.';
       }
-      const posterRunning = listPosterAccounts().some((a) => a.running);
-      if (posterRunning) {
-        return sendJson(res, 409, { error: 'Đang có nick VIA chạy đăng FB — hãy bấm "Dừng tất cả" trước khi cập nhật.' });
+      if (listPosterAccounts().some((a) => a.running)) {
+        return 'Đang có nick VIA chạy đăng FB — hãy bấm "Dừng tất cả" trước khi cập nhật.';
       }
+      return '';
+    }
 
-      const local = loadLocalVersion();
-      const { baseUrl, remote } = await fetchRemoteVersion();
+    async function applyUpdateCore(local, baseUrl, remote) {
       const filesToUpdate = (Array.isArray(remote.files) ? remote.files : ALLOWED_UPDATE_FILES)
         .filter((f) => ALLOWED_UPDATE_FILES.includes(f));
       if (filesToUpdate.length === 0) {
-        return sendJson(res, 400, { error: 'Không có file hợp lệ để cập nhật.' });
+        throw new Error('Không có file hợp lệ để cập nhật.');
       }
 
       const tmpDir = path.join(__dirname, 'backup', `.tmp_${Date.now()}`);
@@ -1447,7 +1465,6 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // Backup existing live files before overwriting
         const backupDir = path.join(__dirname, 'backup', `v${local.version}_${Date.now()}`);
         fs.mkdirSync(backupDir, { recursive: true });
         for (const rel of [...filesToUpdate, 'version.json']) {
@@ -1459,12 +1476,10 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // Apply verified files
         const updatedFiles = [];
         for (const rel of filesToUpdate) {
           const tmpPath = path.join(tmpDir, rel);
           const dstPath = resolveUpdateTarget(rel);
-          // Skip companion fb-reel-poster file if folder isn't present on this machine
           if (rel === 'fb-reel-poster/post_reels.mjs' && !fs.existsSync(path.dirname(dstPath))) {
             continue;
           }
@@ -1479,8 +1494,7 @@ const server = http.createServer(async (req, res) => {
           files: updatedFiles,
         }, null, 2), 'utf8');
 
-        pushLog(`✅ Đã cập nhật Reel Studio từ v${local.version} lên v${remote.version} (${updatedFiles.length} file). Hãy đóng và mở lại Reel Studio!`, 'success', 'UPDATE');
-        return sendJson(res, 200, {
+        return {
           ok: true,
           fromVersion: local.version,
           toVersion: remote.version,
@@ -1488,9 +1502,28 @@ const server = http.createServer(async (req, res) => {
           updatedCount: updatedFiles.length,
           backupDir,
           restartRequired: true,
-        });
+        };
       } finally {
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/apply-update') {
+      const busy = getUpdateBusyReason();
+      if (busy) return sendJson(res, 409, { error: busy });
+      if (_autoUpdateInFlight) {
+        return sendJson(res, 409, { error: 'Tool đang tự động tải bản cập nhật — vui lòng chờ vài giây!' });
+      }
+      _autoUpdateInFlight = true;
+      try {
+        const local = loadLocalVersion();
+        const { baseUrl, remote } = await fetchRemoteVersion();
+        const result = await applyUpdateCore(local, baseUrl, remote);
+        pushLog(`✅ Đã cập nhật Reel Studio từ v${result.fromVersion} lên v${result.toVersion} (${result.updatedCount} file). Hãy đóng và mở lại Reel Studio!`, 'success', 'UPDATE');
+        broadcast('auto_updated', result);
+        return sendJson(res, 200, result);
+      } finally {
+        _autoUpdateInFlight = false;
       }
     }
 
@@ -2640,6 +2673,218 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Recover deleted projects from outputs/job-* — STRICTLY only videos that passed ALL 3 steps:
+    // (1) valid rendered .mp4 (> 50 KB), (2) scraped/<reelId>.json with content, (3) valid Link Chap 1 in job-*.csv
+    if (req.method === 'POST' && p === '/api/contents/rescan-outputs') {
+      const settings = loadSettings();
+      const rootDir = settings.defaultOutputDir || OUTPUTS_DIR;
+      if (!fs.existsSync(rootDir)) {
+        return sendJson(res, 404, { error: `Không tìm thấy thư mục lưu: ${rootDir}` });
+      }
+      const parseCsvText = (text) => {
+        const rows = []; let row = []; let field = ''; let inQ = false;
+        const clean = String(text || '').replace(/^\uFEFF/, '');
+        for (let i = 0; i < clean.length; i++) {
+          const ch = clean[i];
+          if (inQ) {
+            if (ch === '"') {
+              if (clean[i + 1] === '"') { field += '"'; i++; }
+              else inQ = false;
+            } else field += ch;
+          } else {
+            if (ch === '"') inQ = true;
+            else if (ch === ',') { row.push(field); field = ''; }
+            else if (ch === '\r') { if (clean[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; }
+            else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+            else field += ch;
+          }
+        }
+        if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
+        return rows;
+      };
+
+      const jobs = loadJobs();
+      const manual = loadManualContents();
+      const normPathKey = (fp) => String(fp || '').replace(/\//g, '\\').toLowerCase().trim();
+      const existingPaths = new Set();
+      for (const j of jobs) {
+        for (const it of (j.items || [])) {
+          if (it.outputPath) existingPaths.add(normPathKey(it.outputPath));
+        }
+      }
+      for (const m of manual) {
+        if (m.outputPath) existingPaths.add(normPathKey(m.outputPath));
+      }
+
+      const dirents = fs.readdirSync(rootDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^job-/i.test(d.name))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      let scannedFolders = 0;
+      let addedJobs = 0;
+      let addedItems = 0;
+      let skippedExisting = 0;
+      let skippedIncomplete = 0;
+
+      for (const d of dirents) {
+        scannedFolders++;
+        const folderPath = path.join(rootDir, d.name);
+        const mp4Files = fs.readdirSync(folderPath).filter((f) => f.toLowerCase().endsWith('.mp4'));
+        if (mp4Files.length === 0) continue;
+
+        const csvCandidates = [
+          path.join(folderPath, `${d.name}.csv`),
+          ...fs.readdirSync(folderPath).filter((f) => f.toLowerCase().endsWith('.csv')).map((f) => path.join(folderPath, f)),
+        ];
+        const csvFile = csvCandidates.find((fp) => fs.existsSync(fp)) || '';
+        const csvRows = csvFile ? parseCsvText(fs.readFileSync(csvFile, 'utf8')) : [];
+        let hdrIdx = csvRows.findIndex((r) => r.some((c) => /link file/i.test(String(c || ''))));
+        if (hdrIdx < 0) hdrIdx = 0;
+        const headers = (csvRows[hdrIdx] || []).map((h) => String(h || '').trim().toLowerCase());
+        const findCol = (cands, fb) => {
+          const i = headers.findIndex((h) => cands.some((c) => h.includes(c)));
+          return i >= 0 ? i : fb;
+        };
+        const colFile = findCol(['link file', 'file'], 2);
+        const colConten = findCol(['conten', 'content', 'caption'], 3);
+        const colChap = findCol(['chap'], 4);
+        const colReel = findCol(['link reels', 'reel'], 5);
+        const colSrc = findCol(['link truyện', 'truyện', 'source'], 6);
+        const colPreset = findCol(['preset'], 7);
+
+        const dataRows = csvRows.slice(hdrIdx + 1);
+        const recoveredItems = [];
+        const recoveredReels = [];
+
+        for (const mp4 of mp4Files) {
+          const fullMp4 = path.join(folderPath, mp4);
+          if (existingPaths.has(normPathKey(fullMp4))) {
+            skippedExisting++;
+            continue;
+          }
+          let st;
+          try { st = fs.statSync(fullMp4); } catch { skippedIncomplete++; continue; }
+          if (!st || st.size < 50 * 1024) { skippedIncomplete++; continue; }
+
+          // Step 2 check: scraped/<reelId>.json must exist with real content
+          const mId = mp4.match(/^(\d+)_/);
+          const reelId = mId ? mId[1] : path.basename(mp4, '.mp4');
+          const scrapedJsonPath = path.join(folderPath, 'scraped', `${reelId}.json`);
+          const scrapedTxtPath = path.join(folderPath, 'scraped', `${reelId}.txt`);
+          if (!fs.existsSync(scrapedJsonPath)) {
+            skippedIncomplete++;
+            continue;
+          }
+          let sc = null;
+          try {
+            sc = JSON.parse(fs.readFileSync(scrapedJsonPath, 'utf8').replace(/^\uFEFF/, ''));
+          } catch { skippedIncomplete++; continue; }
+          const chCount = Number(sc?.chapterCount || sc?.chapters?.length || 0);
+          const totalChars = Number(sc?.totalChars || 0);
+          if (chCount < 1 || totalChars < 200) {
+            skippedIncomplete++;
+            continue;
+          }
+
+          // Step 3 check: CSV row with valid Link Chap 1
+          const row = dataRows.find((r) => path.basename(String(r[colFile] || '').replace(/\//g, '\\')).toLowerCase() === mp4.toLowerCase());
+          const chapUrl = row ? String(row[colChap] || '').trim() : '';
+          if (!/^https?:\/\//i.test(chapUrl)) {
+            skippedIncomplete++;
+            continue;
+          }
+
+          const cleanCaption = row ? String(row[colConten] || '').replace(/\r\n/g, '\n').trim() : '';
+          const reelUrl = row ? String(row[colReel] || '').trim() : (mId ? `https://www.facebook.com/reel/${mId[1]}` : '');
+          const srcRaw = row ? String(row[colSrc] || '').trim() : String(sc?.sourceUrl || '').trim();
+          const sourceUrls = srcRaw ? srcRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+          const presetName = (row && String(row[colPreset] || '').trim()) || 'Đã khôi phục';
+          const itemId = `rec_${d.name}_${crypto.createHash('md5').update(mp4).digest('hex').slice(0, 6)}`;
+
+          recoveredReels.push({
+            url: reelUrl || `local://${mp4}`,
+            id: reelId,
+            title: sc?.title || reelId,
+            status: 'downloaded',
+            sourceUrl: sourceUrls[0] || sc?.sourceUrl || '',
+            sourceUrls,
+            rawCaption: cleanCaption,
+            cleanCaption,
+            scrapeStatus: 'done',
+            scrapeError: '',
+            scraped: {
+              title: sc?.title || reelId,
+              chapterCount: chCount,
+              totalChars,
+              jsonPath: scrapedJsonPath,
+              txtPath: fs.existsSync(scrapedTxtPath) ? scrapedTxtPath : '',
+            },
+            ttcStatus: 'done',
+            ttcError: '',
+            chap1Url: chapUrl,
+          });
+          recoveredItems.push({
+            itemId,
+            reelUrl: reelUrl || `local://${mp4}`,
+            presetName,
+            outputPath: fullMp4,
+            sourceVideoPath: '',
+            rawCaption: cleanCaption,
+            cleanCaption,
+            sourceUrls,
+            chapUrl,
+            scrapedTitle: sc?.title || reelId,
+            chapterCount: chCount,
+            scrapedJsonPath,
+            scrapedTxtPath: fs.existsSync(scrapedTxtPath) ? scrapedTxtPath : '',
+            status: 'done',
+            contentStatus: 'ready',
+            project: '',
+          });
+          existingPaths.add(normPathKey(fullMp4));
+          addedItems++;
+        }
+
+        if (recoveredItems.length > 0) {
+          let existingJob = jobs.find((j) => j.id === d.name);
+          if (existingJob) {
+            existingJob.reels = [...(existingJob.reels || []), ...recoveredReels];
+            existingJob.items = [...(existingJob.items || []), ...recoveredItems];
+          } else {
+            let folderMtime = new Date().toISOString();
+            try { folderMtime = fs.statSync(folderPath).mtime.toISOString(); } catch {}
+            jobs.push({
+              id: d.name,
+              createdAt: folderMtime,
+              status: 'done',
+              recovered: true,
+              autoScrape: true,
+              autoPublishTtc: true,
+              outputDir: folderPath,
+              reels: recoveredReels,
+              items: recoveredItems,
+            });
+            addedJobs++;
+          }
+        }
+      }
+
+      if (addedItems > 0) {
+        jobs.sort((a, b) => (Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0));
+        saveJobs(jobs);
+        pushLog(`🔎 Đã khôi phục ${addedItems} video đủ 3 bước từ ${addedJobs} lô trong ${rootDir} (bỏ qua ${skippedIncomplete} thiếu bước, ${skippedExisting} đã có).`, 'success', 'RESCAN');
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        rootDir,
+        scannedFolders,
+        addedJobs,
+        addedItems,
+        skippedExisting,
+        skippedIncomplete,
+      });
+    }
+
     if (req.method === 'POST' && p === '/api/contents') {
       const body = await readJsonBody(req);
       const item = {
@@ -2963,10 +3208,99 @@ try {
   }
 } catch {}
 
+let _bgAutoUpdateRunning = false;
+async function runBackgroundAutoUpdate() {
+  if (_bgAutoUpdateRunning) return;
+  const s = loadSettings();
+  if (s.autoUpdate === false) return;
+  if (activeJobs.size > 0) return;
+  const ttcQ = getTtcQueueStatus();
+  const fbQ = getFbStatus().queue;
+  if (ttcQ.active || ttcQ.total > 0 || fbQ.active || fbQ.total > 0) return;
+  if (listPosterAccounts().some((a) => a.running)) return;
+
+  _bgAutoUpdateRunning = true;
+  try {
+    const local = loadLocalVersion();
+    const { baseUrl, remote } = await fetchRemoteVersion();
+    if (compareVersions(remote.version, local.version) <= 0) return;
+    // Re-check busy state right before downloading/writing files
+    if (activeJobs.size > 0 || listPosterAccounts().some((a) => a.running)) return;
+
+    const filesToUpdate = (Array.isArray(remote.files) ? remote.files : ALLOWED_UPDATE_FILES)
+      .filter((f) => ALLOWED_UPDATE_FILES.includes(f));
+    if (filesToUpdate.length === 0) return;
+
+    const tmpDir = path.join(__dirname, 'backup', `.autotmp_${Date.now()}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    try {
+      for (const rel of filesToUpdate) {
+        const resFile = await fetch(`${baseUrl}/${rel}?t=${Date.now()}`, { cache: 'no-store' });
+        if (!resFile.ok) return;
+        const content = await resFile.text();
+        if (content.length < 100) return;
+        const tmpPath = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(tmpPath), { recursive: true });
+        fs.writeFileSync(tmpPath, content, 'utf8');
+        if (rel.endsWith('.mjs')) await checkJsSyntax(tmpPath);
+      }
+      // One more safety check right before replacing live files
+      if (activeJobs.size > 0 || listPosterAccounts().some((a) => a.running)) return;
+
+      const backupDir = path.join(__dirname, 'backup', `v${local.version}_${Date.now()}`);
+      fs.mkdirSync(backupDir, { recursive: true });
+      for (const rel of [...filesToUpdate, 'version.json']) {
+        const oldPath = rel === 'version.json' ? VERSION_FILE : resolveUpdateTarget(rel);
+        if (fs.existsSync(oldPath)) {
+          const bakPath = path.join(backupDir, rel);
+          fs.mkdirSync(path.dirname(bakPath), { recursive: true });
+          fs.copyFileSync(oldPath, bakPath);
+        }
+      }
+      const updatedFiles = [];
+      for (const rel of filesToUpdate) {
+        const tmpPath = path.join(tmpDir, rel);
+        const dstPath = resolveUpdateTarget(rel);
+        if (rel === 'fb-reel-poster/post_reels.mjs' && !fs.existsSync(path.dirname(dstPath))) continue;
+        fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+        fs.copyFileSync(tmpPath, dstPath);
+        updatedFiles.push(rel);
+      }
+      fs.writeFileSync(VERSION_FILE, JSON.stringify({
+        version: remote.version,
+        note: remote.note || '',
+        files: updatedFiles,
+      }, null, 2), 'utf8');
+
+      const payload = {
+        ok: true,
+        auto: true,
+        fromVersion: local.version,
+        toVersion: remote.version,
+        note: remote.note || '',
+        updatedCount: updatedFiles.length,
+        restartRequired: true,
+      };
+      console.log(`[AUTO-UPDATE] Đã tự cập nhật từ v${local.version} -> v${remote.version} (${updatedFiles.length} file).`);
+      pushLog(`🚀 Đã TỰ ĐỘNG cập nhật từ v${local.version} lên v${remote.version} (${updatedFiles.length} file) — đóng và mở lại Reel Studio để áp dụng!`, 'success', 'UPDATE');
+      broadcast('auto_updated', payload);
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+  } catch (err) {
+    console.warn('[AUTO-UPDATE] Bỏ qua lượt này:', err?.message || err);
+  } finally {
+    _bgAutoUpdateRunning = false;
+  }
+}
+
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n================================================`);
   console.log(`  Reel Studio đang chạy tại:`);
   console.log(`  http://127.0.0.1:${PORT}`);
   console.log(`  (Giữ cửa sổ này mở trong lúc dùng tool)`);
   console.log(`================================================\n`);
+  // Check for updates automatically 12s after startup, then every 30 minutes when idle
+  setTimeout(runBackgroundAutoUpdate, 12000).unref();
+  setInterval(runBackgroundAutoUpdate, 30 * 60 * 1000).unref();
 });

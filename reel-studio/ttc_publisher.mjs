@@ -258,11 +258,22 @@ export async function discoverChapterUrlsForTtc({
       const aRe = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
       let m;
       while ((m = aRe.exec(html)) !== null) {
-        const txt = m[2].replace(/<[^>]+>/g, '').replace(/&rarr;|→|›|»/g, '').trim().toLowerCase();
-        if (/^(next|next chapter|next page|chương sau|chương tiếp|tiếp theo)$/i.test(txt)) {
+        const txt = m[2]
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&rarr;|&#8594;|&rsaquo;|&#8250;|&raquo;|&#187;|&gt;|[→➡➔➜▸▶›»<>]+/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+        const isNextLbl = (
+          /^(next|next chapter|next part|next episode|next page|continue reading|read next|chương sau|chương tiếp|phần sau|phần tiếp|tiếp theo)$/.test(txt)
+          || /^next\s*[:\-–—]\s*(chapter|part|episode|ch\.?|chương|phần|\d+)\b/.test(txt)
+          || /^next\s+(chapter|part|episode|chương|phần)\s*\d*\b/.test(txt)
+          || /^continue\s+to\s+(part|chapter|episode|chương|phần)\b/.test(txt)
+        );
+        if (isNextLbl) {
           try {
             const cand = new URL(m[1].replace(/&amp;/g, '&'), finalUrl).href;
-            if (cand.startsWith(origin) && !seen.has(cand.split('#')[0])) {
+            if (cand.startsWith(origin) && !/\/(tag|category|author|terms|privacy|contact)\//i.test(cand) && !seen.has(cand.split('#')[0])) {
               nextUrl = cand;
               break;
             }
@@ -855,53 +866,70 @@ async function _publishToTtcStudioInner({
       );
     }
 
-    onLog(`✅ Thấy ${artState.draftCount} bài Draft trên TTC Studio.`);
+    // Strictly limit selection to ONLY the exact number of chapters imported for THIS story!
+    // Never blindly click "Select visible drafts" (which selects up to 20 leftover drafts from OTHER stories).
+    const mBannerCreated = capturedBanner.match(/(\d+)\s+draft\(s\)\s+created/i);
+    const createdByBanner = mBannerCreated ? Number(mBannerCreated[1]) : 0;
+    const strictTargetCount = Math.min(
+      20,
+      Math.max(1, createdByBanner > 0 ? createdByBanner : expectedCount)
+    );
+    const actualAvailableDrafts = artState.draftCount;
+    const publishCount = Math.min(strictTargetCount, actualAvailableDrafts);
+
+    if (actualAvailableDrafts > strictTargetCount) {
+      onLog(`ℹ️ Có ${actualAvailableDrafts} bản nháp trên trang — CHỈ chọn đúng ${publishCount} chương mới nhất của bài này (bỏ qua ${actualAvailableDrafts - publishCount} bài nháp cũ khác)!`);
+    } else {
+      onLog(`✅ Thấy ${actualAvailableDrafts} bài Draft trên TTC Studio — sẽ chọn đúng ${publishCount} chương.`);
+    }
     await clearClientFiltersIfNeeded();
 
-    // Select drafts safely (never accidentally toggle OFF already-checked drafts!)
-    if (artState.checkedCount === 0) {
-      const selDraftsBtn = page.locator('[data-studio-select-drafts]').first();
-      if (await selDraftsBtn.isVisible().catch(() => false)) {
-        await selDraftsBtn.click();
-        await page.waitForTimeout(500);
+    // Pick the exact `publishCount` newest draft checkboxes (highest numeric article IDs!)
+    const pickedInfo = await page.evaluate((limit) => {
+      const cbs = [...document.querySelectorAll('.yield-row-select')].filter((c) => !c.closest('tr')?.hidden);
+      // First uncheck ALL so nothing from earlier/other stories stays ticked
+      for (const c of cbs) {
+        if (c.checked) {
+          c.checked = false;
+          c.dispatchEvent(new Event('change', { bubbles: true }));
+        }
       }
-    }
+      // Sort descending by numeric article ID if available, otherwise keep DOM order (default ID desc)
+      const ranked = cbs.map((c, idx) => {
+        const rawVal = String(c.value || '').trim();
+        const idNum = /^\d+$/.test(rawVal) ? Number(rawVal) : 0;
+        return { c, idx, rawVal, idNum };
+      });
+      if (ranked.some((r) => r.idNum > 0)) {
+        ranked.sort((a, b) => b.idNum - a.idNum || a.idx - b.idx);
+      }
+      const chosen = ranked.slice(0, limit);
+      const ids = [];
+      for (const item of chosen) {
+        item.c.checked = true;
+        item.c.dispatchEvent(new Event('change', { bubbles: true }));
+        if (item.rawVal) ids.push(item.rawVal);
+      }
+      return { picked: chosen.length, ids };
+    }, publishCount);
 
-    // Fallback: tick draft checkboxes directly if button didn't select any
-    let selectedNow = await page.locator('.yield-row-select:checked').count().catch(() => 0);
-    if (selectedNow === 0) {
-      const allDraftCbs = page.locator('.yield-row-select');
-      const avail = await allDraftCbs.count().catch(() => 0);
-      const take = Math.min(20, avail);
-      for (let i = 0; i < take; i++) {
-        await allDraftCbs.nth(i).check().catch(() => {});
-      }
-      await page.waitForTimeout(400);
-      selectedNow = await page.locator('.yield-row-select:checked').count().catch(() => 0);
-    }
+    const targetArticleIds = new Set(pickedInfo.ids.map(String));
+    const selectedNow = pickedInfo.picked;
+    expectedCount = selectedNow;
+    await page.waitForTimeout(400);
 
     const bulkPubBtn = page.locator('#yield-bulk-submit').or(page.getByRole('button', { name: /Publish selected/i })).first();
     await bulkPubBtn.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
     const pubLabel = (await bulkPubBtn.textContent().catch(() => '')).trim();
     const mCnt = pubLabel.match(/\((\d+)\)/);
-    const importedExpected = expectedCount;
-    if (mCnt && Number(mCnt[1]) > 0) {
-      const visibleDrafts = Number(mCnt[1]);
-      if (visibleDrafts > importedExpected) {
-        onLog(`⚠️ Phát hiện ${visibleDrafts} bản nháp (nhiều hơn ${importedExpected} chương vừa import) — có thể có bài nháp cũ còn sót trên TTC Studio.`);
-      }
-      expectedCount = visibleDrafts;
-    } else if (selectedNow > 0) {
-      expectedCount = selectedNow;
-    }
 
-    if (!(await bulkPubBtn.isVisible().catch(() => false)) || !(await bulkPubBtn.isEnabled().catch(() => false)) || (mCnt && Number(mCnt[1]) === 0)) {
+    if (selectedNow === 0 || !(await bulkPubBtn.isVisible().catch(() => false)) || !(await bulkPubBtn.isEnabled().catch(() => false)) || (mCnt && Number(mCnt[1]) === 0)) {
       const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
       fs.mkdirSync(path.dirname(errShot), { recursive: true });
       await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
       throw new Error(`Không kích hoạt được nút Publish sau khi chọn ${selectedNow} Draft (${pubLabel || 'ẩn'}).`);
     }
-    onLog(`Đang bấm "${pubLabel}"...`);
+    onLog(`Đang bấm "${pubLabel}" (ID: ${[...targetArticleIds].slice(0, 5).join(', ')}${targetArticleIds.size > 5 ? '...' : ''})...`);
     await bulkPubBtn.click({ noWaitAfter: true, timeout: 30000 });
 
     await page.waitForFunction(
@@ -910,25 +938,53 @@ async function _publishToTtcStudioInner({
       { timeout: 180000 }
     );
     await page.waitForTimeout(1500);
-    onLog(`✅ Đã Publish ${expectedCount} bài!`);
+    onLog(`✅ Đã Publish đúng ${expectedCount} bài!`);
 
     let chap1Url = '';
     const publishedLinks = [];
 
-    // 4. Link Chapters via Chapter Links (if >= 2 chapters)
+    // 4. Link Chapters via Chapter Links (if >= 2 chapters) — strictly ONLY this story's articles!
     if (expectedCount >= 2) {
       await page.goto(`${base}/partner/yield/series${seriesQDomain}`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(1400);
 
-      // Tick top N article checkboxes (exact name="articles")
       const rowCheckboxes = page.locator('input[name="articles"][type="checkbox"]');
       await rowCheckboxes.first().waitFor({ state: 'visible', timeout: 15000 });
       const totalRows = await rowCheckboxes.count();
-      const pickCount = Math.min(expectedCount, totalRows);
-      onLog(`Đang chọn ${pickCount} chương mới nhất để nối Chapter Links...`);
-      for (let i = 0; i < pickCount; i++) {
-        const cb = rowCheckboxes.nth(i);
-        if (!(await cb.isChecked())) await cb.check();
+
+      // Match EXACT article IDs we just published first so we NEVER mix in chapters from other stories!
+      const seriesPick = await page.evaluate(({ ids, maxCount }) => {
+        const cbs = [...document.querySelectorAll('input[name="articles"][type="checkbox"]')];
+        for (const c of cbs) {
+          if (c.checked) {
+            c.checked = false;
+            c.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        const idSet = new Set(ids);
+        let matched = [];
+        if (idSet.size > 0) {
+          matched = cbs.filter((c) => idSet.has(String(c.value || '').trim()));
+        }
+        let mode = 'exact_id';
+        if (matched.length === 0) {
+          // Fallback: strictly top `maxCount` rows only
+          mode = 'top_n';
+          matched = cbs.slice(0, maxCount);
+        } else if (matched.length > maxCount) {
+          matched = matched.slice(0, maxCount);
+        }
+        for (const c of matched) {
+          c.checked = true;
+          c.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return { mode, picked: matched.length, values: matched.map((c) => String(c.value || '').trim()) };
+      }, { ids: [...targetArticleIds], maxCount: expectedCount });
+
+      if (seriesPick.mode === 'exact_id') {
+        onLog(`✅ Đã khóa chọn đúng ${seriesPick.picked} chương theo ID bài vừa đăng (không gộp lẫn truyện khác)!`);
+      } else {
+        onLog(`Đang chọn đúng ${seriesPick.picked} chương mới nhất để nối Chapter Links (tổng bảng: ${totalRows})...`);
       }
 
       let finalTitle = String(storyTitle || '').trim();
