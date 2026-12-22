@@ -350,6 +350,107 @@ async function _publishToTtcStudioInner({
     const qDomain = resolvedSiteId ? `?domain=${encodeURIComponent(resolvedSiteId)}` : '';
     let expectedCount = batch.length;
 
+    // Track exact HTTP response from POST /partner/yield/import so we NEVER show a vague timeout error
+    let importPostSent = false;
+    let importPostStatus = 0;
+    let importPostDoneAt = 0;
+    let importPostErrText = '';
+    const onImportResp = async (resp) => {
+      try {
+        const req = resp.request();
+        if (req.method() === 'POST' && req.url().includes('/yield/import')) {
+          importPostStatus = resp.status();
+          importPostDoneAt = Date.now();
+          onLog(`Phản hồi POST Import: HTTP ${importPostStatus}`);
+          if (importPostStatus >= 400) {
+            const bodyTxt = await resp.text().catch(() => '');
+            importPostErrText = bodyTxt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+          }
+        }
+      } catch {}
+    };
+    page.on('response', onImportResp);
+
+    const submitUrlsOnForm = async (urlsToSubmit) => {
+      const cleanUrls = [...new Set(
+        urlsToSubmit
+          .map((u) => unwrapRedirectUrl(String(u || '').trim()))
+          .filter((u) => {
+            try {
+              const p = new URL(u);
+              return p.protocol === 'https:' && !p.username && !p.password && !p.port;
+            } catch {
+              return false;
+            }
+          })
+      )].slice(0, 20);
+      if (cleanUrls.length === 0) {
+        throw new Error('Không có link HTTPS hợp lệ nào để gửi vào TTC Studio.');
+      }
+      if (cleanUrls.length < urlsToSubmit.length) {
+        onLog(`Đã lọc bỏ ${urlsToSubmit.length - cleanUrls.length} link không phải HTTPS chuẩn.`);
+      }
+      expectedCount = cleanUrls.length;
+
+      const ta = page.locator('textarea#yield-source-urls, textarea[name="source_urls"]').first();
+      await ta.waitFor({ state: 'visible', timeout: 20000 });
+      await ta.scrollIntoViewIfNeeded();
+      await ta.click();
+      await ta.fill(cleanUrls.join('\n'));
+      await ta.evaluate((el) => {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await page.waitForTimeout(500);
+
+      // Fail fast if TTC Studio's own client-side validator rejected any URL
+      const preErr = await page.locator('[data-yield-import-feedback].is-error, [data-yield-import-count].is-error').first().innerText().catch(() => '');
+      if (preErr && preErr.trim()) {
+        throw new Error(`Form TTC Studio báo lỗi link: ${preErr.trim()}`);
+      }
+
+      const importBtn = page.locator('button[data-yield-import-submit]').first();
+      await importBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await importBtn.scrollIntoViewIfNeeded();
+      onLog(`Đang bấm nút "Import URLs as Drafts" (${cleanUrls.length} chương)...`);
+
+      const postPromise = page.waitForRequest(
+        (req) => req.method() === 'POST' && req.url().includes('/yield/import'),
+        { timeout: 10000 }
+      ).catch(() => null);
+
+      await importBtn.click({ noWaitAfter: true, timeout: 30000 });
+      let postReq = await postPromise;
+      if (postReq) {
+        importPostSent = true;
+        onLog(`✅ Đã gửi POST Import (${cleanUrls.length} chương) — đang chờ TTC Studio xử lý xong...`);
+      } else if (page.url().includes('/import')) {
+        const inlineErr = await page.locator('[data-yield-import-feedback].is-error, [data-yield-import-count].is-error').first().innerText().catch(() => '');
+        if (inlineErr && inlineErr.trim()) {
+          throw new Error(`Form TTC Studio chặn gửi: ${inlineErr.trim()}`);
+        }
+        onLog('Chưa thấy request POST — đang thử gửi lại form Import...');
+        const retryPromise = page.waitForRequest(
+          (req) => req.method() === 'POST' && req.url().includes('/yield/import'),
+          { timeout: 10000 }
+        ).catch(() => null);
+        await importBtn.evaluate((b) => {
+          if (b.form && b.form.requestSubmit) b.form.requestSubmit(b);
+          else if (b.form) b.form.submit();
+          else b.click();
+        });
+        postReq = await retryPromise;
+        if (postReq) {
+          importPostSent = true;
+          onLog(`✅ Đã gửi lại POST Import (${cleanUrls.length} chương) — đang chờ TTC Studio xử lý xong...`);
+        } else if (page.url().includes('/import')) {
+          const inlineErr2 = await page.locator('[data-yield-import-feedback].is-error, .yield-warning, [role="alert"]').first().innerText().catch(() => '');
+          throw new Error(`Không gửi được form Import lên TTC Studio${inlineErr2 ? `: ${inlineErr2.replace(/\s+/g, ' ').trim().slice(0, 180)}` : ' (trình duyệt không tạo được POST /partner/yield/import).'}`);
+        }
+      }
+      return cleanUrls.length;
+    };
+
     // 2. Import Drafts (TreeIQ -> discover chapters, copy UP into Article URLs * -> click Import URLs as Drafts!)
     if (isTreeIq) {
       const treeUrl = batch[0];
@@ -369,7 +470,6 @@ async function _publishToTtcStudioInner({
         const doneScan = /ready to import|found\s+\d+\s+chapter/i.test(txt);
         return hasLinks && doneScan;
       }, undefined, { timeout: 60000 }).catch(async () => {
-        // Fallback: wait just for links to show up
         await page.waitForFunction(() => {
           const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"]');
           return Boolean(ta && ta.value && /https?:\/\//i.test(ta.value));
@@ -388,75 +488,87 @@ async function _publishToTtcStudioInner({
 
       const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
       const pickedUrls = rawLines.slice(0, cap);
-      expectedCount = pickedUrls.length;
       onLog(`✅ TreeIQ tìm được ${rawLines.length} chương — copy ${pickedUrls.length} link lên ô "Article URLs *" và bấm Import!`);
-
-      // Copy discovered chapter URLs UP into the main "Article URLs *" textarea!
-      const topTextarea = page.locator('textarea#yield-source-urls, textarea[name="source_urls"]').first();
-      await topTextarea.scrollIntoViewIfNeeded();
-      await topTextarea.click();
-      await topTextarea.fill(pickedUrls.join('\n'));
-      await topTextarea.evaluate((el) => {
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await page.waitForTimeout(600);
-
-      const importBtn = page.locator('button[data-yield-import-submit]').first();
-      await importBtn.waitFor({ state: 'visible', timeout: 10000 });
-      await importBtn.scrollIntoViewIfNeeded();
-      onLog(`Đang bấm nút "Import URLs as Drafts" (${pickedUrls.length} chương)...`);
-
-      // Click submit with noWaitAfter: true so slow server-side import (>30s) never triggers Playwright's 30s click timeout!
-      const postPromise = page.waitForRequest((req) => req.method() === 'POST' && req.url().includes('/yield/import'), { timeout: 10000 }).catch(() => null);
-      await importBtn.click({ noWaitAfter: true, timeout: 30000 });
-      const postReq = await postPromise;
-      if (!postReq && page.url().includes('/import')) {
-        const inlineErr = await page.locator('[data-yield-import-feedback].is-error, [data-yield-import-count].is-error').first().innerText().catch(() => '');
-        if (inlineErr) {
-          throw new Error(`Form Import báo lỗi: ${inlineErr.trim()}`);
-        }
-        onLog('Đang gửi lại lệnh submit form Import...');
-        await importBtn.evaluate((b) => {
-          if (b.form && b.form.requestSubmit) b.form.requestSubmit(b);
-          else if (b.form) b.form.submit();
-          else b.click();
-        });
-      } else if (postReq) {
-        onLog(`✅ Đã gửi POST Import (${pickedUrls.length} chương) — đang chờ TTC Studio xử lý xong...`);
-      }
+      await submitUrlsOnForm(pickedUrls);
     } else {
-      const textarea = page.locator('textarea#yield-source-urls, textarea[name="source_urls"]').first();
-      await textarea.waitFor({ state: 'visible', timeout: 20000 });
-      onLog(`Đang dán ${batch.length} link chương và bấm "Import URLs as Drafts"...`);
-      await textarea.click();
-      await textarea.fill(batch.join('\n'));
-      await textarea.evaluate((el) => {
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await page.waitForTimeout(500);
-      const importBtn = page.locator('button[data-yield-import-submit]').first();
-      await importBtn.scrollIntoViewIfNeeded();
-      await importBtn.click({ noWaitAfter: true, timeout: 30000 });
-      onLog(`✅ Đã bấm Import (${batch.length} link) — đang chờ TTC Studio xử lý xong...`);
+      onLog(`Đang dán ${batch.length} link chương lên ô "Article URLs *" và bấm Import...`);
+      await submitUrlsOnForm(batch);
     }
 
-    // Wait cleanly for redirect off /import (or detect explicit failure notice!)
-    try {
-      await page.waitForFunction(
-        () => !location.pathname.includes('/import') || /import\s+failed|0\s+draft\(s\)\s+created/i.test(document.body.innerText),
-        undefined,
-        { timeout: 180000 }
-      );
-    } catch {
+    // Wait cleanly for redirect off /import, HTTP >= 400 response, or an explicit result/error notice on /import
+    const waitStart = Date.now();
+    const maxImportWaitMs = importPostSent ? 180000 : 45000;
+    let importResultKind = 'timeout';
+    while (Date.now() - waitStart < maxImportWaitMs) {
+      if (importPostStatus >= 400) {
+        importResultKind = 'http_error';
+        break;
+      }
+      const state = await page.evaluate(() => {
+        const path = location.pathname || '';
+        const hasPass = Boolean(document.querySelector('input[type="password"]'));
+        const txt = document.body?.innerText || '';
+        const createdMatch = txt.match(/(\d+)\s+draft\(s\)\s+created/i);
+        const failMatch = /import\s+failed|could not import|failed to import|unable to import|0\s+draft\(s\)\s+created|invalid https/i.test(txt);
+        const warnEl = document.querySelector('.yield-warning, .alert-danger, [role="alert"], [data-yield-import-feedback].is-error');
+        const warnTxt = warnEl ? (warnEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        return {
+          path,
+          hasPass,
+          createdCount: createdMatch ? Number(createdMatch[1]) : -1,
+          failMatch,
+          warnTxt,
+        };
+      }).catch(() => ({ path: '', hasPass: false, createdCount: -1, failMatch: false, warnTxt: '' }));
+
+      if (state.hasPass || /\/login/i.test(state.path)) {
+        importResultKind = 'login_expired';
+        break;
+      }
+      if (state.path && !state.path.includes('/import')) {
+        importResultKind = 'redirected';
+        break;
+      }
+      if (state.createdCount > 0) {
+        importResultKind = 'created_on_page';
+        break;
+      }
+      if (state.failMatch) {
+        importResultKind = 'page_error';
+        break;
+      }
+      // If POST finished with 200 OK and we're still on /import for >6s, stop waiting 180s and report the exact banner!
+      if (importPostStatus >= 200 && importPostDoneAt > 0 && Date.now() - importPostDoneAt > 6000) {
+        importResultKind = 'stayed_after_post';
+        break;
+      }
+      await page.waitForTimeout(1000);
+    }
+
+    page.off('response', onImportResp);
+
+    if (importResultKind === 'login_expired') {
+      throw new Error('Phiên đăng nhập TTC Studio đã hết hạn — vào Cài đặt → bấm "Đăng nhập TTC Studio (1 lần)" lại!');
+    }
+    if (importResultKind === 'http_error') {
+      const hint = (importPostStatus === 504 || importPostStatus === 524 || importPostStatus === 502)
+        ? ' (Máy chủ TTC Studio quá tải/timeout — hãy thử hạ "Giới hạn chap" xuống 5–8 chương rồi bấm lại.)'
+        : '';
+      throw new Error(`TTC Studio trả lỗi HTTP ${importPostStatus}${hint}${importPostErrText ? ` — ${importPostErrText}` : ''}`);
+    }
+    if (importResultKind === 'created_on_page') {
+      onLog('✅ Đã tạo Draft trên TTC Studio — đang mở trang All Articles để Publish...');
+      await page.goto(`${base}/partner/yield?tab=articles${qDomain ? '&' + qDomain.slice(1) : ''}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    } else if (importResultKind === 'page_error' || importResultKind === 'stayed_after_post' || importResultKind === 'timeout') {
       const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
       await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
-      throw new Error(`TTC Studio không chuyển trang sau khi bấm Import (URL hiện tại: ${page.url()}).`);
-    }
-    if (page.url().includes('/import')) {
-      const errSnippet = await page.locator('body').innerText().catch(() => '');
-      throw new Error(`TTC Studio báo lỗi tại trang Import: ${errSnippet.replace(/\s+/g, ' ').slice(0, 180)}`);
+      const banner = await page.evaluate(() => {
+        const els = [...document.querySelectorAll('.yield-warning, .yield-notice, .alert, .error, [role="alert"], [data-yield-import-feedback]')];
+        const msgs = els.map((e) => (e.textContent || '').replace(/\s+/g, ' ').trim()).filter((s) => s.length > 4 && !/Paste an article URL to start/i.test(s));
+        return msgs.slice(0, 2).join(' | ');
+      }).catch(() => '');
+      const statusPart = importPostStatus ? ` [HTTP ${importPostStatus}]` : (importPostSent ? ' [đã gửi POST, chưa có phản hồi]' : ' [chưa gửi được POST]');
+      throw new Error(`TTC Studio không chuyển trang sau khi bấm Import${statusPart}${banner ? `: ${banner.slice(0, 220)}` : ` (URL: ${page.url()}).`}`);
     }
     await page.waitForTimeout(1500);
     onLog('✅ Đã import xong thành Draft trên TTC Studio.');
