@@ -4411,7 +4411,7 @@
                 </div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
                   <button type="button" class="btn-sm" data-plttc="${idx}" data-pljid="${esc(job.id)}" ${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? 'disabled' : ''} style="background:${r.ttcStatus === 'queued' ? '#6d28d9' : '#4f46e5'};border-color:#6366f1;color:#fff;padding:4px 8px;font-size:11px;opacity:${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? '0.8' : '1'};">${r.ttcStatus === 'queued' ? '⏳ Chờ lượt TTC...' : (r.ttcStatus === 'publishing' ? '⏳ Đang đăng TTC...' : '🚀 Đăng TTC &amp; lấy Chap 1')}</button>
-                  ${r.ttcError ? `<div style="font-size:10.5px;color:#fca5a5;line-height:1.35;word-break:break-word;margin-top:2px;">${esc(r.ttcError.slice(0, 260))}</div>` : ''}
+                  ${r.ttcError ? `<div style="font-size:10.5px;color:#fca5a5;line-height:1.35;word-break:break-word;margin-top:2px;">${esc(r.ttcError.slice(0, 600))}</div>` : ''}
                 </div>
               </div>
             </div>

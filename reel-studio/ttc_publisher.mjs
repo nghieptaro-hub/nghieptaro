@@ -314,6 +314,7 @@ export async function discoverChapterUrlsForTtc({
 export async function publishToTtcStudio({
   chapterUrls,
   storyTitle = '',
+  scrapedJsonPath = '',
   portalUrl = 'https://cms.ttcnetwork.site',
   siteId = '',
   maxChapters = 20,
@@ -329,6 +330,7 @@ export async function publishToTtcStudio({
     return _publishToTtcStudioInner({
       chapterUrls,
       storyTitle,
+      scrapedJsonPath,
       portalUrl,
       siteId,
       maxChapters,
@@ -338,9 +340,46 @@ export async function publishToTtcStudio({
   }, onLog);
 }
 
+function loadScrapedChaptersForFallback(jsonPath, maxChapters = 20) {
+  if (!jsonPath || !fs.existsSync(jsonPath)) return [];
+  try {
+    const raw = fs.readFileSync(jsonPath, 'utf8').replace(/^\uFEFF/, '');
+    const data = JSON.parse(raw);
+    const chs = Array.isArray(data?.chapters) ? data.chapters : [];
+    const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
+    return chs
+      .map((ch, idx) => ({
+        index: ch.index || idx + 1,
+        title: String(ch.title || `${data?.title || 'Story'} — Chapter ${idx + 1}`).replace(/\s+/g, ' ').trim().slice(0, 180),
+        content: String(ch.content || ch.text || '').trim(),
+      }))
+      .filter((ch) => ch.content.length >= 150)
+      .slice(0, cap);
+  } catch {
+    return [];
+  }
+}
+
+function plainTextToSafeHtml(text) {
+  const escHtml = (s) => String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const blocks = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (blocks.length === 0) return '';
+  return blocks
+    .map((b) => `<p>${escHtml(b).replace(/\n/g, '<br>')}</p>`)
+    .join('\n');
+}
+
 async function _publishToTtcStudioInner({
   chapterUrls,
   storyTitle = '',
+  scrapedJsonPath = '',
   portalUrl = 'https://cms.ttcnetwork.site',
   siteId = '',
   maxChapters = 20,
@@ -640,13 +679,17 @@ async function _publishToTtcStudioInner({
         if (el.closest('[hidden]') || el.hidden) continue;
         const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (!txt || txt.length < 4) continue;
-        if (/select drafts only|no pages scanned yet|review the chapter list|paste an article url/i.test(txt)) continue;
+        if (/select drafts only|no pages scanned yet|review the chapter list|paste an article url|no categories yet/i.test(txt)) continue;
         if (!banners.includes(txt)) banners.push(txt);
       }
       const rows = document.querySelectorAll('table tbody tr').length;
+      const topTitles = [...document.querySelectorAll('table tbody tr')]
+        .slice(0, 20)
+        .map((tr) => (tr.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase());
       return {
         url: location.href,
         totalRows: rows,
+        topTitles,
         draftCount: checks.length,
         visibleDraftCount: visibleChecks.length,
         checkedCount: checkedChecks.length,
@@ -654,7 +697,7 @@ async function _publishToTtcStudioInner({
         banners: banners.slice(0, 3),
         hasSelectBtn: Boolean(document.querySelector('[data-studio-select-drafts]')),
       };
-    }).catch(() => ({ url: page.url(), totalRows: 0, draftCount: 0, visibleDraftCount: 0, checkedCount: 0, selectedDomain: '', banners: [], hasSelectBtn: false }));
+    }).catch(() => ({ url: page.url(), totalRows: 0, topTitles: [], draftCount: 0, visibleDraftCount: 0, checkedCount: 0, selectedDomain: '', banners: [], hasSelectBtn: false }));
 
     const clearClientFiltersIfNeeded = async () => {
       await page.evaluate(() => {
@@ -718,6 +761,83 @@ async function _publishToTtcStudioInner({
       if (isAllFallback && artState.draftCount > 0) {
         seriesQDomain = '';
         onLog(`✅ Thấy ${artState.draftCount} Draft trong "All assigned websites" (có thể site đích mặc định khác với cấu hình).`);
+      }
+    }
+
+    // Fallback: if TTC's server-side URL importer returned 0 drafts (e.g. Cloudflare/anti-bot blocked TTC's IP),
+    // automatically publish the chapters Reel Studio already scraped locally via "+ Write Article" (Save as Draft)!
+    if (artState.draftCount === 0 && !/already exists|duplicate content/i.test(capturedBanner)) {
+      const localChapters = loadScrapedChaptersForFallback(scrapedJsonPath, maxChapters);
+      if (localChapters.length > 0) {
+        const probeKey = localChapters[0].title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 40);
+        const alreadyOnSite = probeKey.length >= 12 && (artState.topTitles || []).some((t) => t.replace(/[^a-z0-9]+/g, ' ').includes(probeKey));
+        if (alreadyOnSite) {
+          onLog('⚠️ Bài có cùng tiêu đề đã có sẵn trong All Articles — không tự tạo trùng bằng "+ Write Article".');
+        } else {
+          onLog(`🔄 TTC không tự cào được link nguồn (0 draft) — tự động nạp ${localChapters.length} chương đã cào sẵn qua "+ Write Article"...`);
+          let createdFallback = 0;
+          for (let ci = 0; ci < localChapters.length; ci++) {
+            const ch = localChapters[ci];
+            const newUrl = `${base}/partner/yield/new${qDomain}`;
+            await page.goto(newUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            await page.locator('input[name="title"]').first().waitFor({ state: 'visible', timeout: 15000 });
+
+            // Ensure target domain matches resolvedSiteId
+            if (resolvedSiteId) {
+              const dSel = page.locator('select[name="domain"]').first();
+              if (await dSel.count()) {
+                await dSel.selectOption(resolvedSiteId).catch(() => {});
+              }
+            }
+
+            await page.locator('input[name="title"]').first().fill(ch.title);
+            const htmlMode = page.locator('#yield-html-mode').first();
+            if (await htmlMode.count() && !(await htmlMode.isChecked().catch(() => false))) {
+              await htmlMode.check().catch(() => {});
+              await page.waitForTimeout(150);
+            }
+            const bodyTa = page.locator('#yield-body-html, textarea[name="body"]').first();
+            await bodyTa.fill(plainTextToSafeHtml(ch.content));
+            await bodyTa.evaluate((el) => {
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+
+            const saveDraftBtn = page.locator('button[type="submit"][name="status"][value="draft"]').first();
+            await saveDraftBtn.waitFor({ state: 'visible', timeout: 10000 });
+            await saveDraftBtn.click({ noWaitAfter: true, timeout: 30000 });
+
+            const saveStart = Date.now();
+            let savedOk = false;
+            let saveErr = '';
+            while (Date.now() - saveStart < 45000) {
+              const cur = page.url();
+              if (!/\/yield\/new/i.test(cur)) {
+                savedOk = true;
+                break;
+              }
+              const errTxt = await page.locator('.yield-warning, .alert-danger, [role="alert"]').first().innerText().catch(() => '');
+              if (errTxt && errTxt.trim().length > 4 && !/no categories yet/i.test(errTxt)) {
+                saveErr = errTxt.replace(/\s+/g, ' ').trim().slice(0, 180);
+                break;
+              }
+              await page.waitForTimeout(600);
+            }
+            if (!savedOk) {
+              onLog(`⚠️ Lỗi lưu Draft chương ${ci + 1}/${localChapters.length}${saveErr ? `: ${saveErr}` : ' (không chuyển trang sau khi lưu)'}`);
+              break;
+            }
+            createdFallback++;
+            onLog(`  ✅ Đã tạo Draft ${createdFallback}/${localChapters.length}: ${ch.title.slice(0, 80)}`);
+          }
+
+          if (createdFallback > 0) {
+            expectedCount = createdFallback;
+            await page.goto(targetArticlesUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            await page.waitForTimeout(1500);
+            artState = await readArticlesState();
+          }
+        }
       }
     }
 
@@ -842,12 +962,85 @@ async function _publishToTtcStudioInner({
       onLog(`Đang bấm "Apply navigation"...`);
       await applyBtn.click({ noWaitAfter: true, timeout: 30000 });
 
-      await page.waitForFunction(
-        () => /DONE:.*chapter links applied|applied and verified|chapter links updated/i.test(document.body.innerText) || /DONE/i.test(location.search),
-        undefined,
-        { timeout: 150000 }
-      );
-      onLog('✅ Đã nối Chapter Links xong!');
+      // Wait smartly for TTC Studio's batch Apply navigation (#yield-series-progress + URL + error states)
+      const applyStart = Date.now();
+      const maxApplyWaitMs = 180000;
+      let lastProgMsg = '';
+      let applyOutcome = 'timeout';
+      let applyMsg = '';
+
+      while (Date.now() - applyStart < maxApplyWaitMs) {
+        const st = await page.evaluate(() => {
+          const url = location.href || '';
+          const search = location.search || '';
+          const hasPass = Boolean(document.querySelector('input[type="password"]'));
+          const progEl = document.getElementById('yield-series-progress');
+          const progHidden = progEl ? progEl.hidden : true;
+          const progCls = progEl ? String(progEl.className || '') : '';
+          const progTxt = progEl ? (progEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+          const bodyTxt = document.body?.innerText || '';
+          return { url, search, hasPass, progHidden, progCls, progTxt, bodyHasDone: /DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(bodyTxt) };
+        }).catch(() => ({ url: page.url(), search: '', hasPass: false, progHidden: true, progCls: '', progTxt: '', bodyHasDone: false }));
+
+        if (st.hasPass || /\/login/i.test(st.url)) {
+          applyOutcome = 'login_expired';
+          applyMsg = 'Phiên đăng nhập TTC Studio đã hết hạn khi nối chương.';
+          break;
+        }
+        if (st.progTxt && !st.progHidden && st.progTxt !== lastProgMsg) {
+          lastProgMsg = st.progTxt;
+          onLog(`TTC Chapter Links: ${st.progTxt.slice(0, 220)}`);
+        }
+        // Success detection (matches BOTH "DONE ✓ N chapters linked" AND redirected "?notice=DONE:...")
+        if (
+          /DONE/i.test(st.search)
+          || (/DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(st.progTxt) && !st.progCls.includes('warning'))
+          || (st.bodyHasDone && !/\/series\/preview/i.test(st.url))
+        ) {
+          applyOutcome = 'done';
+          applyMsg = st.progTxt;
+          break;
+        }
+        // Immediate error / pause / partial detection (stops in ~1s instead of hanging 150s!)
+        if (
+          (!st.progHidden && st.progCls.includes('warning') && st.progTxt)
+          || /chapter operation paused|resume paused|review required|unexpected batch progress|batch exceeded|not confirmed/i.test(st.progTxt)
+        ) {
+          applyMsg = st.progTxt || 'TTC Studio báo lỗi khi nối chương.';
+          const mPart = applyMsg.match(/Applied\s+(\d+)\s*\/\s*(\d+)/i);
+          applyOutcome = (mPart && Number(mPart[1]) > 0 && /review required/i.test(applyMsg)) ? 'partial' : 'error';
+          break;
+        }
+        await page.waitForTimeout(1000);
+      }
+
+      if (applyOutcome === 'done') {
+        onLog('✅ Đã nối Chapter Links xong!');
+      } else if (applyOutcome === 'partial') {
+        const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
+        fs.mkdirSync(path.dirname(errShot), { recursive: true });
+        await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+        onLog(`⚠️ TTC nối chương một phần (giữ nguyên Link Chap 1 đã publish): ${applyMsg.slice(0, 240)}`);
+        return {
+          ok: true,
+          partial: true,
+          warning: applyMsg.slice(0, 240),
+          chap1Url,
+          publishedLinks,
+          count: expectedCount,
+        };
+      } else if (applyOutcome === 'login_expired') {
+        throw new Error(applyMsg);
+      } else {
+        const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
+        fs.mkdirSync(path.dirname(errShot), { recursive: true });
+        await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+        const chapHint = chap1Url ? ` (Link Chap 1 đã publish: ${chap1Url})` : '';
+        if (applyOutcome === 'error') {
+          throw new Error(`TTC Studio dừng khi nối Chapter Links: ${applyMsg.slice(0, 240)}${chapHint}`);
+        }
+        throw new Error(`TTC Studio chờ quá 180s ở bước Apply navigation${lastProgMsg ? ` (cuối: "${lastProgMsg.slice(0, 180)}")` : ''}${chapHint}`);
+      }
     } else {
       const firstViewHref = await page.locator('table tbody tr').first().locator('a[href^="http"]').first().getAttribute('href').catch(() => '');
       if (firstViewHref) {

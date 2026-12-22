@@ -1113,6 +1113,7 @@ async function runPipelineJob(jobId) {
               const pub = await publishToTtcStudio({
                 chapterUrls: chUrls,
                 storyTitle: reel.scraped?.title || '',
+                scrapedJsonPath: reel.scraped?.jsonPath || '',
                 portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
                 siteId: cms.siteId || '',
                 maxChapters: maxCh,
@@ -2309,6 +2310,7 @@ const server = http.createServer(async (req, res) => {
         const pub = await publishToTtcStudio({
           chapterUrls: chUrls,
           storyTitle,
+          scrapedJsonPath: snapReel.scraped?.jsonPath || '',
           portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
           siteId: cms.siteId || '',
           maxChapters: maxCh,

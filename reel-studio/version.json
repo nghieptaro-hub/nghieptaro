@@ -1,6 +1,6 @@
 {
-    "version":  "1.2.6",
-    "note":  "Sua loi \u0027Khong thay bai Draft nao de Publish sau khi Import\u0027 tren TTC Studio: tu xoa bo loc an, thu tai lai \u0026 quet them All assigned websites, tranh bam dao nguoc tick, va bao dung ly do/banner that tu TTC kem chup anh ttc_error.png.",
+    "version":  "1.2.8",
+    "note":  "Tu dong nap cac chuong da cao san qua \u0027+ Write Article\u0027 (Save as Draft -\u003e Publish -\u003e Chapter Links) khi TTC Studio Import URL tra ve \u00270 draft(s) created, N failed\u0027 (co chong trung tieu de); loc bo nhieu \u0027No categories yet\u0027; mo rong hien thi loi TTC len 600 ky tu.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
