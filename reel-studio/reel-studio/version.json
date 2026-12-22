@@ -1,6 +1,6 @@
 {
-    "version":  "1.2.6",
-    "note":  "Sua loi \u0027Khong thay bai Draft nao de Publish sau khi Import\u0027 tren TTC Studio: tu xoa bo loc an, thu tai lai \u0026 quet them All assigned websites, tranh bam dao nguoc tick, va bao dung ly do/banner that tu TTC kem chup anh ttc_error.png.",
+    "version":  "1.3.0",
+    "note":  "Gioi han cung toi da 20 chapter cho MOI link bao/truyen o tat ca cac buoc (cao truyen, TreeIQ, TTC Studio Import, Write Article fallback, va dropdown mac dinh \u0027Toi da 20 chuong\u0027) de tranh loi khi bai co tren 20 chapter.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

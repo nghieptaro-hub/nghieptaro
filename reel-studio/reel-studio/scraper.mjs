@@ -154,9 +154,11 @@ async function fetchPageHtml(url, timeoutMs = 15000) {
  * Scrape a story or article URL into clean structured JSON + TXT.
  * Stops cleanly if blocked by anti-bot/CAPTCHA (never attempts to bypass).
  */
+export const MAX_CHAPTERS_LIMIT = 20;
+
 export async function scrapeStoryUrl({
   url,
-  maxChapters = 0, // 0 = all (capped safely at 100)
+  maxChapters = MAX_CHAPTERS_LIMIT, // always hard-capped at 20 chapters
   chapterConcurrency = 6,
   outDir = '',
   slug = 'story',
@@ -169,7 +171,7 @@ export async function scrapeStoryUrl({
   if (targetUrl !== String(url || '').trim()) {
     onLog(`Đã tự bóc link gốc (bỏ chuyển hướng Facebook): ${targetUrl}`);
   }
-  const hardCap = maxChapters > 0 ? Math.min(100, Number(maxChapters)) : 100;
+  const hardCap = maxChapters > 0 ? Math.min(MAX_CHAPTERS_LIMIT, Number(maxChapters)) : MAX_CHAPTERS_LIMIT;
 
   onLog(`Đang cào trang: ${targetUrl}`);
   const first = await fetchPageHtml(targetUrl);
@@ -183,7 +185,8 @@ export async function scrapeStoryUrl({
   if (chapLinks.length >= 2) {
     const queue = chapLinks.slice(0, hardCap);
     const workers = Math.max(1, Math.min(8, Number(chapterConcurrency) || 6, queue.length));
-    onLog(`Phát hiện ${chapLinks.length} chương — cào song song ${workers} luồng (${queue.length} chương).`);
+    const capNote = chapLinks.length > hardCap ? ` — tự giới hạn lấy tối đa ${hardCap} chương đầu` : '';
+    onLog(`Phát hiện ${chapLinks.length} chương${capNote} — cào song song ${workers} luồng (${queue.length} chương).`);
     const results = new Array(queue.length);
     let nextIdx = 0;
     let blockedErr = null;
@@ -232,6 +235,9 @@ export async function scrapeStoryUrl({
         if (err.code === 'BLOCKED') break;
         break;
       }
+    }
+    if (nextUrl && chapters.length >= hardCap) {
+      onLog(`ℹ️ Truyện còn chương tiếp — đã tự dừng ở tối đa ${hardCap} chương đầu.`);
     }
   }
 
