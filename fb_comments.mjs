@@ -1,0 +1,473 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const FB_PROFILE_DIR = path.join(__dirname, 'fb-reader-profile');
+
+function findChromeExe() {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || undefined;
+}
+
+// FIFO mutex so fb-reader-profile is never opened twice concurrently
+let _fbChain = Promise.resolve();
+let _fbPending = 0;
+let _fbActive = false;
+
+export function getFbQueueStatus() {
+  return {
+    active: _fbActive,
+    queued: Math.max(0, _fbPending - (_fbActive ? 1 : 0)),
+    total: _fbPending,
+  };
+}
+
+export function getFbStatus() {
+  const hasProfile = fs.existsSync(path.join(FB_PROFILE_DIR, 'Default'));
+  return { profileDir: FB_PROFILE_DIR, hasProfile, queue: getFbQueueStatus() };
+}
+
+export async function enqueueFbTask(fn, onLog = () => {}) {
+  _fbPending++;
+  const waitingAhead = _fbPending - 1;
+  if (waitingAhead > 0) {
+    onLog(`⏳ Đang xếp hàng quét bình luận FB (vị trí #${waitingAhead + 1})...`);
+  }
+  let release;
+  const prev = _fbChain;
+  _fbChain = new Promise((res) => { release = res; });
+  await prev;
+  _fbActive = true;
+  try {
+    return await fn();
+  } finally {
+    _fbActive = false;
+    _fbPending = Math.max(0, _fbPending - 1);
+    release();
+  }
+}
+
+export async function openFbLogin({
+  onLog = () => {},
+  onAuthChange = () => {},
+} = {}) {
+  if (_fbActive || _fbPending > 0) {
+    throw new Error('Tool đang quét bình luận Facebook — vui lòng chờ xong rồi mới mở cửa sổ đăng nhập.');
+  }
+  fs.mkdirSync(FB_PROFILE_DIR, { recursive: true });
+  const exe = findChromeExe();
+  onLog('Mở trình duyệt đăng nhập Facebook (1 nick dùng chung để đọc link dưới bình luận)...');
+  const ctx = await chromium.launchPersistentContext(FB_PROFILE_DIR, {
+    executablePath: exe,
+    headless: false,
+    viewport: null,
+    args: ['--start-maximized', '--no-first-run', '--no-default-browser-check'],
+  });
+  const page = ctx.pages()[0] || (await ctx.newPage());
+  await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+  onLog('Hãy đăng nhập 1 tài khoản Facebook — đăng nhập xong tool sẽ TỰ đóng trình duyệt & cập nhật trạng thái!');
+
+  let closed = false;
+  let notified = false;
+  const finish = (payload) => {
+    if (notified) return;
+    notified = true;
+    try { onAuthChange(payload); } catch {}
+  };
+  ctx.on('close', () => {
+    closed = true;
+    finish({ target: 'fb', loggedIn: getFbStatus().hasProfile, closedByUser: true });
+  });
+
+  // Watch asynchronously until Facebook sets real session cookies (c_user + xs) with no login/checkpoint gate
+  (async () => {
+    const startedAt = Date.now();
+    const maxWaitMs = 5 * 60 * 1000;
+    await new Promise((r) => setTimeout(r, 2000));
+    while (!closed && Date.now() - startedAt < maxWaitMs) {
+      try {
+        const curPages = ctx.pages();
+        const active = curPages.find((pg) => /facebook\.com/i.test(pg.url())) || curPages[0];
+        if (active && !active.isClosed()) {
+          const u = active.url() || '';
+          if (/facebook\.com/i.test(u) && !/\/(login|checkpoint|recover|two_step_verification)/i.test(u)) {
+            const cookies = await ctx.cookies('https://www.facebook.com').catch(() => []);
+            const hasUser = cookies.some((c) => c.name === 'c_user' && c.value);
+            const hasXs = cookies.some((c) => c.name === 'xs' && c.value);
+            if (hasUser && hasXs) {
+              const hasPass = await active.evaluate(() => Boolean(document.querySelector('input[name="pass"]'))).catch(() => false);
+              if (!hasPass) {
+                onLog('✅ Đã phát hiện đăng nhập Facebook thành công — đang lưu phiên & tự đóng trình duyệt...');
+                await new Promise((r) => setTimeout(r, 1500));
+                closed = true;
+                await ctx.close().catch(() => {});
+                finish({ target: 'fb', loggedIn: true, autoClosed: true });
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        if (closed) return;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  })();
+
+  return { ctx, page };
+}
+
+const META_HOST_RE = /(^|\.)(facebook\.com|fb\.com|fb\.watch|fbsbx\.com|fbcdn\.net|instagram\.com|messenger\.com|whatsapp\.com|meta\.com|threads\.net)$/i;
+
+export function decodeFacebookRedirect(rawHref) {
+  let s = String(rawHref || '').trim().replace(/&amp;/gi, '&').replace(/[.,;:!?]+$/, '');
+  if (!/^https?:\/\//i.test(s)) return '';
+  for (let depth = 0; depth < 3; depth++) {
+    try {
+      const u = new URL(s);
+      const h = u.hostname.toLowerCase();
+      const p = u.pathname.toLowerCase();
+      if (
+        (/(^|\.)facebook\.com$/.test(h) && (p.startsWith('/l.php') || p.startsWith('/flx/warn')))
+        || h === 'l.instagram.com'
+        || h === 'l.threads.net'
+        || h === 'l.messenger.com'
+      ) {
+        const target = u.searchParams.get('u');
+        if (target && /^https?:\/\//i.test(target)) {
+          s = target.trim().replace(/[.,;:!?]+$/, '');
+          continue;
+        }
+      }
+      if (u.searchParams.has('fbclid')) {
+        u.searchParams.delete('fbclid');
+        s = u.href;
+      }
+      return s;
+    } catch {
+      return '';
+    }
+  }
+  return s;
+}
+
+export function isExternalStoryUrl(rawUrl) {
+  const decoded = decodeFacebookRedirect(rawUrl);
+  if (!decoded || !/^https?:\/\//i.test(decoded)) return false;
+  try {
+    const u = new URL(decoded);
+    if (META_HOST_RE.test(u.hostname)) return false;
+    if (!u.hostname.includes('.')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+async function scanCommentsOnce(page, expectedAuthorNorm) {
+  // Expand any "See more" / "Xem thêm" inside comments so long URLs are revealed
+  await page.evaluate(() => {
+    const arts = document.querySelectorAll('div[role="article"]');
+    for (const art of arts) {
+      const btns = art.querySelectorAll('div[role="button"], span[role="button"], button');
+      for (const b of btns) {
+        const t = (b.textContent || '').trim();
+        if (/^(see more|xem thêm)$/i.test(t)) {
+          try { b.click(); } catch {}
+        }
+      }
+    }
+  }).catch(() => {});
+  await page.waitForTimeout(350);
+
+  return page.evaluate((authorNorm) => {
+    const norm = (s) => String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+    const metaHost = /(^|\.)(facebook\.com|fb\.com|fb\.watch|fbsbx\.com|fbcdn\.net|instagram\.com|messenger\.com|whatsapp\.com|meta\.com|threads\.net)$/i;
+    const decodeFb = (raw) => {
+      let s = String(raw || '').trim().replace(/&amp;/gi, '&').replace(/[.,;:!?]+$/, '');
+      if (!/^https?:\/\//i.test(s)) return '';
+      for (let depth = 0; depth < 3; depth++) {
+        try {
+          const u = new URL(s);
+          const h = u.hostname.toLowerCase();
+          const p = u.pathname.toLowerCase();
+          if (
+            (/(^|\.)facebook\.com$/.test(h) && (p.startsWith('/l.php') || p.startsWith('/flx/warn')))
+            || h === 'l.instagram.com'
+            || h === 'l.threads.net'
+            || h === 'l.messenger.com'
+          ) {
+            const target = u.searchParams.get('u');
+            if (target && /^https?:\/\//i.test(target)) {
+              s = target.trim().replace(/[.,;:!?]+$/, '');
+              continue;
+            }
+          }
+          if (u.searchParams.has('fbclid')) {
+            u.searchParams.delete('fbclid');
+            s = u.href;
+          }
+          return s;
+        } catch {
+          return '';
+        }
+      }
+      return s;
+    };
+    const isExt = (raw) => {
+      const d = decodeFb(raw);
+      if (!d) return '';
+      try {
+        const u = new URL(d);
+        if (metaHost.test(u.hostname) || !u.hostname.includes('.')) return '';
+        return d;
+      } catch {
+        return '';
+      }
+    };
+
+    // Infer page author from page metadata if caller didn't know
+    let inferredAuthor = authorNorm || '';
+    if (!inferredAuthor) {
+      const title = document.title || '';
+      const m = title.match(/^(.+?)\s*(?:\||on Reels|-\s*Facebook)/i);
+      if (m && m[1]) inferredAuthor = norm(m[1]);
+    }
+
+    const candidates = [];
+    const articles = [...document.querySelectorAll('div[role="article"]')];
+
+    for (let i = 0; i < articles.length; i++) {
+      const art = articles[i];
+      const text = (art.innerText || '').trim();
+      if (!text) continue;
+
+      const ariaLabel = (art.getAttribute('aria-label') || '').trim();
+      // Identify comment author (first meaningful link/span at top of article)
+      let commentAuthor = '';
+      const mAria = ariaLabel.match(/^(?:Comment by|Bình luận của|Reply by|Phản hồi của)\s+(.+?)(?:\s+\d+\s+(?:minute|hour|day|week|month|year|phút|giờ|ngày|tuần|tháng|năm|second|giây)|$)/i);
+      if (mAria && mAria[1]) {
+        commentAuthor = mAria[1].trim();
+      }
+      if (!commentAuthor) {
+        const firstLink = art.querySelector('a[role="link"] span, a[role="link"]');
+        if (firstLink) commentAuthor = (firstLink.textContent || '').trim();
+      }
+
+      const commentAuthorNorm = norm(commentAuthor);
+      const hasAuthorBadge = /\b(author|tác giả|creator|người sáng tạo|admin|quản trị viên)\b/i.test(
+        text.split(/\r?\n/).slice(0, 4).join(' ')
+      );
+      const matchesName = Boolean(
+        inferredAuthor &&
+        commentAuthorNorm &&
+        (commentAuthorNorm === inferredAuthor ||
+          (inferredAuthor.length >= 4 && commentAuthorNorm.includes(inferredAuthor)) ||
+          (commentAuthorNorm.length >= 4 && inferredAuthor.includes(commentAuthorNorm)))
+      );
+      const isAuthorComment = hasAuthorBadge || matchesName;
+
+      const urls = [];
+      for (const a of art.querySelectorAll('a[href]')) {
+        const ext = isExt(a.getAttribute('href') || a.href || '');
+        if (ext && !urls.includes(ext)) urls.push(ext);
+      }
+      const rawMatches = text.match(/https?:\/\/[^\s"'<>)]+/gi) || [];
+      for (const rm of rawMatches) {
+        const ext = isExt(rm);
+        if (ext && !urls.includes(ext)) urls.push(ext);
+      }
+      if (urls.length === 0) continue;
+
+      candidates.push({
+        index: i,
+        commentAuthor: commentAuthor.slice(0, 80),
+        isAuthorComment,
+        hasAuthorBadge,
+        matchesName,
+        urls,
+        snippet: text.replace(/\s+/g, ' ').slice(0, 140),
+      });
+    }
+
+    return { inferredAuthor, articleCount: articles.length, candidates };
+  }, expectedAuthorNorm);
+}
+
+/**
+ * Open a Facebook Reel in headless Chrome using the saved 1-time fb-reader-profile
+ * and extract external article/story links from the Page owner's comments.
+ */
+export async function extractLinkFromReelComments({
+  reelUrl,
+  pageAuthor = '',
+  headless = true,
+  onLog = () => {},
+}) {
+  const cleanUrl = String(reelUrl || '').trim();
+  if (!/^https?:\/\/.*facebook\.com/i.test(cleanUrl)) {
+    throw new Error('Link video không phải URL Facebook hợp lệ.');
+  }
+  if (!getFbStatus().hasProfile) {
+    throw new Error('Chưa đăng nhập Facebook để đọc bình luận — vào tab Cài đặt → bấm "🔐 Đăng nhập Facebook (1 lần)" trước.');
+  }
+
+  return enqueueFbTask(async () => {
+    const exe = findChromeExe();
+    let ctx = null;
+    try {
+      onLog(`💬 Đang mở ẩn bình luận Reel để lọc link chủ page: ${cleanUrl}`);
+      ctx = await chromium.launchPersistentContext(FB_PROFILE_DIR, {
+        executablePath: exe,
+        headless,
+        viewport: { width: 1280, height: 900 },
+        args: ['--no-first-run', '--no-default-browser-check'],
+      });
+      const page = ctx.pages()[0] || (await ctx.newPage());
+      page.setDefaultTimeout(25000);
+
+      await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForTimeout(2600);
+
+      const curUrl = page.url();
+      const loginCount = await page.locator('input[name="pass"], input[type="password"]').count().catch(() => 0);
+      if (/\/checkpoint\/|two_step_verification|recover/i.test(curUrl)) {
+        throw new Error('Facebook đang yêu cầu xác minh/CAPTCHA trên nick đọc bình luận — vào tab Cài đặt → mở đăng nhập Facebook để xử lý trực tiếp.');
+      }
+      if (/\/login/i.test(curUrl) || loginCount > 0) {
+        throw new Error('Phiên đăng nhập Facebook đã hết hạn — vào tab Cài đặt → bấm "🔐 Đăng nhập Facebook (1 lần)" lại.');
+      }
+
+      // Open comments drawer if comments aren't already visible
+      let articleCount = await page.locator('div[role="article"]').count().catch(() => 0);
+      if (articleCount === 0) {
+        const clicked = await page.evaluate(() => {
+          const selectors = [
+            'div[role="button"][aria-label*="Comment" i]',
+            'div[role="button"][aria-label*="Bình luận" i]',
+            'button[aria-label*="Comment" i]',
+            'button[aria-label*="Bình luận" i]',
+          ];
+          for (const sel of selectors) {
+            const els = [...document.querySelectorAll(sel)].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 12 && r.height > 12;
+            });
+            // Exclude the comment input box itself
+            const hit = els.find((el) => !/write a comment|viết bình luận|comment as|bình luận dưới tên/i.test(el.getAttribute('aria-label') || ''));
+            if (hit) {
+              hit.click();
+              return hit.getAttribute('aria-label') || 'clicked';
+            }
+          }
+          return '';
+        }).catch(() => '');
+        if (clicked) {
+          onLog(`Đã mở khung bình luận (${clicked.slice(0, 40)}).`);
+          await page.waitForTimeout(2200);
+        }
+      }
+
+      const expectedNorm = normName(pageAuthor);
+      let scan = await scanCommentsOnce(page, expectedNorm);
+
+      // If no author-matched link yet, try switching sort filter from "Most relevant" -> "All comments"
+      const hasOwnerHit = scan.candidates.some((c) => c.isAuthorComment);
+      if (!hasOwnerHit) {
+        const switched = await page.evaluate(() => {
+          const btns = [...document.querySelectorAll('div[role="button"], span[role="button"]')];
+          const sortBtn = btns.find((b) => /^(most relevant|phù hợp nhất|top comments|bình luận hàng đầu)$/i.test((b.textContent || '').trim()));
+          if (!sortBtn) return false;
+          sortBtn.click();
+          return true;
+        }).catch(() => false);
+        if (switched) {
+          await page.waitForTimeout(600);
+          const pickedAll = await page.evaluate(() => {
+            const items = [...document.querySelectorAll('div[role="menuitem"], div[role="option"], div[role="button"]')];
+            const opt = items.find((el) => /all comments|tất cả bình luận/i.test((el.textContent || '').trim()));
+            if (!opt) return false;
+            opt.click();
+            return true;
+          }).catch(() => false);
+          if (pickedAll) {
+            await page.waitForTimeout(1800);
+            scan = await scanCommentsOnce(page, expectedNorm);
+          }
+        }
+      }
+
+      // Priority 1: comment by Author / Page owner
+      const ownerHits = scan.candidates.filter((c) => c.isAuthorComment);
+      if (ownerHits.length > 0) {
+        const best = ownerHits[0];
+        const allUrls = [...new Set(ownerHits.flatMap((c) => c.urls))];
+        onLog(`✅ Tìm thấy link dưới bình luận chủ Page (${best.commentAuthor || 'Author'}): ${best.urls[0]}`);
+        return {
+          ok: true,
+          sourceUrl: best.urls[0],
+          allUrls,
+          authorMatched: true,
+          commentAuthor: best.commentAuthor || pageAuthor || 'Author',
+          snippet: best.snippet,
+          articleCount: scan.articleCount,
+        };
+      }
+
+      // Priority 2: any external link in top visible comments (fallback)
+      if (scan.candidates.length > 0) {
+        const best = scan.candidates[0];
+        const allUrls = [...new Set(scan.candidates.flatMap((c) => c.urls))];
+        onLog(`✅ Tìm thấy link ở bình luận đầu tiên (${best.commentAuthor || 'Comment'}): ${best.urls[0]}`);
+        return {
+          ok: true,
+          sourceUrl: best.urls[0],
+          allUrls,
+          authorMatched: false,
+          commentAuthor: best.commentAuthor || '',
+          snippet: best.snippet,
+          articleCount: scan.articleCount,
+        };
+      }
+
+      // Save last diagnostic screenshot if nothing was found
+      const shotPath = path.join(__dirname, 'outputs', 'fb_comment_last.png');
+      fs.mkdirSync(path.dirname(shotPath), { recursive: true });
+      await page.screenshot({ path: shotPath, fullPage: false }).catch(() => {});
+      onLog(`⚠️ Đã quét ${scan.articleCount} bình luận nhưng chưa thấy link truyện/báo bên ngoài.`);
+      return {
+        ok: false,
+        sourceUrl: '',
+        allUrls: [],
+        authorMatched: false,
+        articleCount: scan.articleCount,
+      };
+    } finally {
+      if (ctx) {
+        await ctx.close().catch(() => {});
+      }
+    }
+  }, onLog);
+}

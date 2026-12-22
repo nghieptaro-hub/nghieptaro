@@ -1,9 +1,18 @@
 {
-  "version": "1.5.0",
-  "note": "Tự động kiểm tra thời gian bài Reel gần nhất trên Page — bỏ qua nếu chưa đủ số giờ cách nhau (mặc định 6 giờ, chỉnh được trong Cài đặt). Báo cáo Check Page hiển thị thêm cột Bài cuối.",
-  "files": [
-    "post_reels.mjs",
-    "server.mjs",
-    "ui/index.html"
-  ]
+    "files":  [
+                  "server.mjs",
+                  "downloader.mjs",
+                  "scraper.mjs",
+                  "renderer.mjs",
+                  "subtitles.mjs",
+                  "exporter.mjs",
+                  "ttc_publisher.mjs",
+                  "fb_comments.mjs",
+                  "fb_poster_bridge.mjs",
+                  "ui/index.html",
+                  "Start_ReelStudio.bat",
+                  "fb-reel-poster/post_reels.mjs"
+              ],
+    "version":  "1.2.2",
+    "note":  "Render cuon chieu (streaming pipeline): bai nao cao bao \u0026 lay Link Chap 1 xong se tu dong dua vao render FFmpeg NGAY LAP TUC, khong cho bai khac dang TTC xong moi render!"
 }
