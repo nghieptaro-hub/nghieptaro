@@ -34,12 +34,13 @@ if (PROFILE_NAME && !/^[a-zA-Z0-9_-]+$/.test(PROFILE_NAME)) {
   process.exit(1);
 }
 
-const baseConfig = fs.existsSync(CONFIG_FILE)
-  ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
-  : {};
-const accountsList = fs.existsSync(ACCOUNTS_FILE)
-  ? JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))
-  : [];
+const readJsonSafe = (file, fallback) => {
+  if (!fs.existsSync(file)) return fallback;
+  const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+  return JSON.parse(raw);
+};
+const baseConfig = readJsonSafe(CONFIG_FILE, {});
+const accountsList = readJsonSafe(ACCOUNTS_FILE, []);
 const accountEntry = PROFILE_NAME
   ? (Array.isArray(accountsList) ? accountsList.find((a) => a.name === PROFILE_NAME) : accountsList[PROFILE_NAME]) || {}
   : {};

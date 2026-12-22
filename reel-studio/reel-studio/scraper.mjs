@@ -157,6 +157,7 @@ async function fetchPageHtml(url, timeoutMs = 15000) {
 export async function scrapeStoryUrl({
   url,
   maxChapters = 0, // 0 = all (capped safely at 100)
+  chapterConcurrency = 6,
   outDir = '',
   slug = 'story',
   onLog = () => {},
@@ -181,21 +182,37 @@ export async function scrapeStoryUrl({
 
   if (chapLinks.length >= 2) {
     const queue = chapLinks.slice(0, hardCap);
-    onLog(`Phát hiện ${chapLinks.length} chương — sẽ cào ${queue.length} chương.`);
-    for (let i = 0; i < queue.length; i++) {
-      const ch = queue[i];
-      if (ch.url === first.finalUrl) {
-        chapters.push({ index: i + 1, title: ch.title, url: ch.url, content: firstBody });
-        continue;
+    const workers = Math.max(1, Math.min(8, Number(chapterConcurrency) || 6, queue.length));
+    onLog(`Phát hiện ${chapLinks.length} chương — cào song song ${workers} luồng (${queue.length} chương).`);
+    const results = new Array(queue.length);
+    let nextIdx = 0;
+    let blockedErr = null;
+    const runWorker = async () => {
+      while (!blockedErr) {
+        const i = nextIdx++;
+        if (i >= queue.length) break;
+        const ch = queue[i];
+        if (ch.url === first.finalUrl) {
+          results[i] = { index: i + 1, title: ch.title, url: ch.url, content: firstBody };
+          continue;
+        }
+        try {
+          const pg = await fetchPageHtml(ch.url);
+          const content = stripTagsToText(extractMainContentHtml(pg.html));
+          results[i] = { index: i + 1, title: ch.title || extractTitle(pg.html) || `Chapter ${i + 1}`, url: pg.finalUrl, content };
+        } catch (err) {
+          if (err.code === 'BLOCKED') {
+            blockedErr = err;
+            break;
+          }
+          results[i] = { index: i + 1, title: ch.title, url: ch.url, content: '', error: err.message };
+        }
       }
-      try {
-        const pg = await fetchPageHtml(ch.url);
-        const content = stripTagsToText(extractMainContentHtml(pg.html));
-        chapters.push({ index: i + 1, title: ch.title || extractTitle(pg.html) || `Chapter ${i + 1}`, url: pg.finalUrl, content });
-      } catch (err) {
-        if (err.code === 'BLOCKED') throw err;
-        chapters.push({ index: i + 1, title: ch.title, url: ch.url, content: '', error: err.message });
-      }
+    };
+    await Promise.all(Array.from({ length: workers }, () => runWorker()));
+    if (blockedErr) throw blockedErr;
+    for (const r of results) {
+      if (r) chapters.push(r);
     }
   } else {
     // Follow rel=next / "Next chapter" pagination up to hardCap

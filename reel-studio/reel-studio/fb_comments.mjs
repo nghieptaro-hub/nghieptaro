@@ -54,7 +54,10 @@ export async function enqueueFbTask(fn, onLog = () => {}) {
   }
 }
 
-export async function openFbLogin({ onLog = () => {} } = {}) {
+export async function openFbLogin({
+  onLog = () => {},
+  onAuthChange = () => {},
+} = {}) {
   if (_fbActive || _fbPending > 0) {
     throw new Error('Tool đang quét bình luận Facebook — vui lòng chờ xong rồi mới mở cửa sổ đăng nhập.');
   }
@@ -69,7 +72,55 @@ export async function openFbLogin({ onLog = () => {} } = {}) {
   });
   const page = ctx.pages()[0] || (await ctx.newPage());
   await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-  onLog('Hãy đăng nhập 1 tài khoản Facebook trên cửa sổ Chrome vừa mở, rồi đóng cửa sổ đó lại để lưu phiên.');
+  onLog('Hãy đăng nhập 1 tài khoản Facebook — đăng nhập xong tool sẽ TỰ đóng trình duyệt & cập nhật trạng thái!');
+
+  let closed = false;
+  let notified = false;
+  const finish = (payload) => {
+    if (notified) return;
+    notified = true;
+    try { onAuthChange(payload); } catch {}
+  };
+  ctx.on('close', () => {
+    closed = true;
+    finish({ target: 'fb', loggedIn: getFbStatus().hasProfile, closedByUser: true });
+  });
+
+  // Watch asynchronously until Facebook sets real session cookies (c_user + xs) with no login/checkpoint gate
+  (async () => {
+    const startedAt = Date.now();
+    const maxWaitMs = 5 * 60 * 1000;
+    await new Promise((r) => setTimeout(r, 2000));
+    while (!closed && Date.now() - startedAt < maxWaitMs) {
+      try {
+        const curPages = ctx.pages();
+        const active = curPages.find((pg) => /facebook\.com/i.test(pg.url())) || curPages[0];
+        if (active && !active.isClosed()) {
+          const u = active.url() || '';
+          if (/facebook\.com/i.test(u) && !/\/(login|checkpoint|recover|two_step_verification)/i.test(u)) {
+            const cookies = await ctx.cookies('https://www.facebook.com').catch(() => []);
+            const hasUser = cookies.some((c) => c.name === 'c_user' && c.value);
+            const hasXs = cookies.some((c) => c.name === 'xs' && c.value);
+            if (hasUser && hasXs) {
+              const hasPass = await active.evaluate(() => Boolean(document.querySelector('input[name="pass"]'))).catch(() => false);
+              if (!hasPass) {
+                onLog('✅ Đã phát hiện đăng nhập Facebook thành công — đang lưu phiên & tự đóng trình duyệt...');
+                await new Promise((r) => setTimeout(r, 1500));
+                closed = true;
+                await ctx.close().catch(() => {});
+                finish({ target: 'fb', loggedIn: true, autoClosed: true });
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        if (closed) return;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  })();
+
   return { ctx, page };
 }
 
