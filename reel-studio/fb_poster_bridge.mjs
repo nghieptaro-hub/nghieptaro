@@ -355,6 +355,22 @@ export function stopAllPosterWorkers() {
   return count;
 }
 
+export function resetPosterSheetState(name) {
+  if (activeWorkers.has(name)) {
+    throw new Error(`Hãy dừng "${name}" trước khi reset tiến độ trang tính.`);
+  }
+  const acc = loadPosterAccounts().find((a) => a.name === name);
+  if (!acc) throw new Error(`Không tìm thấy nick "${name}".`);
+  const sf = acc.stateFile
+    ? path.resolve(POSTER_DIR, acc.stateFile)
+    : path.join(POSTER_DIR, 'states', `${acc.name}.json`);
+  if (fs.existsSync(sf)) {
+    fs.unlinkSync(sf);
+    return true;
+  }
+  return false;
+}
+
 export function spawnPosterWorker({
   name,
   extraArgs = [],

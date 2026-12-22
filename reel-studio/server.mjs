@@ -26,6 +26,7 @@ import {
   spawnPosterWorker,
   stopPosterWorker,
   stopAllPosterWorkers,
+  resetPosterSheetState,
   openPosterLogin,
   openPosterExtensions,
   loadLastBatches,
@@ -1965,7 +1966,35 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, stopped });
     }
 
-    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch)$/);
+    if (req.method === 'POST' && p === '/api/poster/run-all-sheets') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const namesFilter = Array.isArray(body.names) ? new Set(body.names.map(String)) : null;
+      const list = loadPosterAccounts();
+      const started = [];
+      const skipped = [];
+      for (const acc of list) {
+        if (namesFilter && !namesFilter.has(acc.name)) continue;
+        if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
+          skipped.push({ name: acc.name, reason: 'Chưa điền Sheet' });
+          continue;
+        }
+        try {
+          spawnPosterWorker({
+            name: acc.name,
+            extraArgs: [],
+            mode: 'Chạy đăng từ Sheet',
+            onLog: pushFbLog,
+            onStatus: broadcastFbStatus,
+          });
+          started.push(acc.name);
+        } catch (err) {
+          skipped.push({ name: acc.name, reason: err?.message || String(err) });
+        }
+      }
+      return sendJson(res, 200, { ok: true, started, skipped });
+    }
+
+    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state)$/);
     if (req.method === 'POST' && posterActMatch) {
       const name = decodeURIComponent(posterActMatch[1]);
       const action = posterActMatch[2];
@@ -1977,6 +2006,12 @@ const server = http.createServer(async (req, res) => {
           pushFbLog(name, 'Đang gửi lệnh dừng...', 'warn');
           return sendJson(res, 200, { ok: true });
         }
+        if (action === 'reset-state') {
+          const removed = resetPosterSheetState(name);
+          pushFbLog(name, removed ? 'Đã xóa tiến độ Sheet cũ — lần chạy tới sẽ bắt đầu từ dòng bắt đầu.' : 'Chưa có file tiến độ Sheet cũ.', 'warn');
+          broadcastFbStatus();
+          return sendJson(res, 200, { ok: true, removed });
+        }
         if (action === 'login') {
           openPosterLogin(name);
           pushFbLog(name, 'Đã mở cửa sổ Chrome đăng nhập FB riêng — đăng nhập xong nhấn Enter ở cửa sổ đen để lưu phiên.', 'info');
@@ -1987,17 +2022,51 @@ const server = http.createServer(async (req, res) => {
           pushFbLog(name, 'Đã mở cửa sổ cài tiện ích (Extension) cho profile này.', 'info');
           return sendJson(res, 200, { ok: true });
         }
-        if (action === 'check-pages') {
+        if (['check-pages', 'run-sheet', 'test-sheet', 'dry-run', 'retry-skipped'].includes(action)) {
           if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
-            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet.` });
+            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet (bấm ✏️ Sửa để dán link).` });
           }
-          spawnPosterWorker({
-            name,
-            extraArgs: ['--check-pages'],
-            mode: 'Check Page còn/mất & view',
-            onLog: pushFbLog,
-            onStatus: broadcastFbStatus,
-          });
+          if (action === 'check-pages') {
+            spawnPosterWorker({
+              name,
+              extraArgs: ['--check-pages'],
+              mode: 'Check Page còn/mất & view',
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+          } else if (action === 'run-sheet') {
+            spawnPosterWorker({
+              name,
+              extraArgs: [],
+              mode: 'Chạy đăng từ Sheet',
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+          } else if (action === 'test-sheet') {
+            spawnPosterWorker({
+              name,
+              extraArgs: ['--limit', '1'],
+              mode: 'Test Sheet 1 bài',
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+          } else if (action === 'dry-run') {
+            spawnPosterWorker({
+              name,
+              extraArgs: ['--dry-run'],
+              mode: 'Kiểm tra dữ liệu Sheet',
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+          } else if (action === 'retry-skipped') {
+            spawnPosterWorker({
+              name,
+              extraArgs: ['--retry-skipped'],
+              mode: 'Thử lại dòng bỏ qua',
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+          }
           return sendJson(res, 200, { ok: true });
         }
         if (action === 'resume-batch') {
