@@ -2252,11 +2252,13 @@
                   <th style="padding:7px 8px;text-align:left;">Video (.mp4)</th>
                   <th style="padding:7px 8px;text-align:left;">Caption (Conten)</th>
                   <th style="padding:7px 8px;text-align:left;">Link Chap 1</th>
+                  <th style="padding:7px 8px;text-align:left;width:118px;">Trạng thái</th>
+                  <th style="padding:7px 8px;text-align:left;width:130px;">Đăng gần nhất</th>
                   <th style="padding:7px 8px;width:44px;"></th>
                 </tr>
               </thead>
               <tbody id="fbPostAssignBody">
-                <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px;">Chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Tự động ghép cặp</b>.</td></tr>
+                <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px;">Chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Tự động ghép cặp</b>.</td></tr>
               </tbody>
             </table>
           </div>
@@ -5651,12 +5653,16 @@
           fbLiveProgress[entry.name] = mp[0].replace(/\s+/g, ' ');
           renderFbPostAccounts();
         }
+        if (/đăng thành công|đã đăng|lỗi tại dòng|bỏ qua dòng|hoàn tất/i.test(entry.text)) {
+          refreshFbDispatchStatusesSoon();
+        }
       }
       renderFbPostLogs();
     });
     es.addEventListener('fb_status', (ev) => {
       fbPostAccounts = JSON.parse(ev.data) || [];
       renderFbPostAccounts();
+      refreshFbDispatchStatusesSoon();
     });
     es.addEventListener('auth_status', (ev) => {
       const st = JSON.parse(ev.data || '{}');
@@ -5694,6 +5700,53 @@
     let fbAssignments = [];
     let fbCurrentPageAcc = '';
     let fbAssignViewMode = 'current'; // 'current' | 'all'
+    let fbAssignStatusFilter = 'all'; // 'all' | 'done' | 'pending' | 'issue'
+    let fbDispatchByAccPage = {};
+    let fbLastSuccessByPage = {};
+    let _fbDispRefreshTimer = null;
+    function normFbPageKeyUi(u) {
+      return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+    }
+    function fmtLastPostedUi(iso) {
+      if (!iso) return '—';
+      const ts = Date.parse(iso);
+      if (!ts) return '—';
+      const d = new Date(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${pad(d.getHours())}:${pad(d.getMinutes())} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+      const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+      let ago = '';
+      if (diffMin < 1) ago = 'vừa xong';
+      else if (diffMin < 60) ago = `${diffMin}p trước`;
+      else if (diffMin < 24 * 60) ago = `${(diffMin / 60).toFixed(1).replace(/\.0$/, '')}h trước`;
+      else ago = `${Math.floor(diffMin / 1440)} ngày trước`;
+      return `${stamp} · ${ago}`;
+    }
+    function getAssignRowDispatch(a) {
+      const pKey = normFbPageKeyUi(a?.pageUrl);
+      const accRec = pKey ? fbDispatchByAccPage[`${a.account}|${pKey}`] : null;
+      const globalLast = pKey ? fbLastSuccessByPage[pKey] : null;
+      return {
+        status: accRec?.latestStatus || '',
+        latestAt: accRec?.latestAt || '',
+        lastSuccessAt: accRec?.lastSuccessAt || globalLast?.at || '',
+        lastSuccessAcc: accRec?.lastSuccessAt ? a.account : (globalLast?.account || ''),
+        reason: accRec?.reason || '',
+        source: accRec?.source || globalLast?.source || '',
+      };
+    }
+    function refreshFbDispatchStatusesSoon() {
+      if (_fbDispRefreshTimer) return;
+      _fbDispRefreshTimer = setTimeout(async () => {
+        _fbDispRefreshTimer = null;
+        try {
+          const d = await api('/api/poster/dispatch-statuses');
+          fbDispatchByAccPage = d.dispatchStatusByAccPage || {};
+          fbLastSuccessByPage = d.lastSuccessByPage || {};
+          renderFbAssignments();
+        } catch {}
+      }, 900);
+    }
     let fbPerVia = {}; // accName -> { checkedVids: [], pageFilter, pageSort, pageSearch, vidProj, vidFilter, vidSearch, delay, minHrs }
 
     try {
@@ -5803,6 +5856,8 @@
         fbPostedCountByItem = accRes.postedCountByItem || {};
         fbPostedKeysByPage = accRes.postedKeysByPage || {};
         fbPostedViasByItem = accRes.postedViasByItem || {};
+        fbDispatchByAccPage = accRes.dispatchStatusByAccPage || {};
+        fbLastSuccessByPage = accRes.lastSuccessByPage || {};
         if (fbCheckedAccs.size === 0 && fbPostAccounts.length > 0) {
           const firstReady = fbPostAccounts.find((a) => a.hasProfile) || fbPostAccounts[0];
           fbCheckedAccs.add(firstReady.name);
@@ -6035,36 +6090,67 @@
       persistFbAssignments();
       renderFbViaTabs();
       renderFbPostVideos();
+      const scopedRows = fbAssignments
+        .map((a, idx) => ({ a, idx, disp: getAssignRowDispatch(a) }))
+        .filter(({ a }) => fbAssignViewMode === 'all' || a.account === fbCurrentPageAcc);
+      const cntDone = scopedRows.filter((x) => x.disp.status === 'done').length;
+      const cntIssue = scopedRows.filter((x) => x.disp.status === 'error' || x.disp.status === 'skipped').length;
+      const cntPending = scopedRows.length - cntDone - cntIssue;
+
       const viewTabs = $('fbAssignViewTabs');
       if (viewTabs) {
         const curCnt = fbAssignments.filter((r) => r.account === fbCurrentPageAcc).length;
+        const sfBtn = (key, label, activeColor) => `<button type="button" class="btn-sm" data-fbasf="${key}" style="padding:3px 8px;font-size:11px;${fbAssignStatusFilter === key ? `background:${activeColor};border-color:${activeColor};color:#fff;` : ''}">${label}</button>`;
         viewTabs.innerHTML = [
           `<button type="button" class="btn-sm" data-fbavtab="current" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'current' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Chỉ ${esc(fbCurrentPageAcc || '—')} (${curCnt})</button>`,
           `<button type="button" class="btn-sm" data-fbavtab="all" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'all' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Tất cả VIA (${fbAssignments.length})</button>`,
+          `<span style="width:1px;background:var(--border);margin:0 4px;"></span>`,
+          sfBtn('all', `Tất cả (${scopedRows.length})`, '#475569'),
+          sfBtn('done', `✅ Đã đăng thành công (${cntDone})`, '#059669'),
+          sfBtn('pending', `⏳ Chưa đăng (${cntPending})`, '#2563eb'),
+          sfBtn('issue', `⚠ Lỗi / Bỏ qua (${cntIssue})`, '#d97706'),
         ].join('');
       }
-      const rows = fbAssignments
-        .map((a, idx) => ({ a, idx }))
-        .filter(({ a }) => fbAssignViewMode === 'all' || a.account === fbCurrentPageAcc);
+      const rows = scopedRows.filter(({ disp }) => {
+        if (fbAssignStatusFilter === 'done') return disp.status === 'done';
+        if (fbAssignStatusFilter === 'issue') return disp.status === 'error' || disp.status === 'skipped';
+        if (fbAssignStatusFilter === 'pending') return disp.status !== 'done' && disp.status !== 'error' && disp.status !== 'skipped';
+        return true;
+      });
 
       $('fbPostAssignCount').textContent = rows.length;
       const tb = $('fbPostAssignBody');
       const warnBadge = $('fbPostAssignWarn');
       if (rows.length === 0) {
         if (warnBadge) warnBadge.style.display = 'none';
-        tb.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px;">Chưa có dòng phân phối cho <b>${esc(fbAssignViewMode === 'all' ? 'VIA nào' : fbCurrentPageAcc)}</b> — chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Ghép cặp cho ${esc(fbCurrentPageAcc)}</b>.</td></tr>`;
+        const emptyMsg = scopedRows.length > 0
+          ? `Không có dòng nào khớp bộ lọc trạng thái đang chọn.`
+          : `Chưa có dòng phân phối cho <b>${esc(fbAssignViewMode === 'all' ? 'VIA nào' : fbCurrentPageAcc)}</b> — chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Ghép cặp cho ${esc(fbCurrentPageAcc)}</b>.`;
+        tb.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px;">${emptyMsg}</td></tr>`;
         return;
       }
       const minHrs = getFbMinHours();
       let warnNoChap = 0;
       let warnSoon = 0;
-      tb.innerHTML = rows.map(({ a, idx }, seq) => {
+      tb.innerHTML = rows.map(({ a, idx, disp }, seq) => {
         const meta = findFbPageMeta(a.account, a.pageUrl);
         const tooSoon = meta && Number.isFinite(meta.lastPostHoursAgo) && meta.lastPostHoursAgo < minHrs;
         const noChap = !String(a.chapUrl || '').trim();
         if (noChap) warnNoChap++;
         if (tooSoon) warnSoon++;
-        const rowBg = tooSoon ? 'background:rgba(245,158,11,.08);' : '';
+        const rowBg = disp.status === 'done'
+          ? 'background:rgba(16,185,129,.07);'
+          : (tooSoon ? 'background:rgba(245,158,11,.08);' : '');
+        const stBadge = disp.status === 'done'
+          ? `<span class="badge b-ok" style="font-size:10px;white-space:nowrap;" title="Nguồn: ${esc(disp.source === 'sheet' ? 'Google Sheet' : 'Phân phối')}">✅ Đã đăng</span>`
+          : (disp.status === 'error'
+            ? `<span class="badge b-err" style="font-size:10px;white-space:nowrap;" title="${esc(disp.reason || 'Lỗi khi đăng')}">❌ Lỗi</span>`
+            : (disp.status === 'skipped'
+              ? `<span class="badge b-warn" style="font-size:10px;white-space:nowrap;" title="${esc(disp.reason || 'Đã bỏ qua')}">⏭ Bỏ qua</span>`
+              : `<span class="badge b-idle" style="font-size:10px;white-space:nowrap;">⏳ Chưa đăng</span>`));
+        const lastTxt = disp.lastSuccessAt
+          ? `<div style="font-size:10.5px;color:#6ee7b7;white-space:nowrap;" title="${esc(new Date(disp.lastSuccessAt).toLocaleString('vi-VN'))}${disp.lastSuccessAcc ? ` (${esc(disp.lastSuccessAcc)})` : ''}">${esc(fmtLastPostedUi(disp.lastSuccessAt))}</div>${disp.lastSuccessAcc && disp.lastSuccessAcc !== a.account ? `<div style="font-size:9.5px;color:var(--muted);">qua ${esc(disp.lastSuccessAcc)}</div>` : ''}`
+          : `<span style="color:#64748b;">—</span>`;
         return `
           <tr style="border-top:1px solid var(--border);${rowBg}">
             <td style="padding:5px 8px;color:var(--muted);">${seq + 1}</td>
@@ -6074,6 +6160,8 @@
             <td style="padding:5px 8px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(a.videoPath)}">${esc(a.videoName || a.videoPath)}${a.presetName ? `<div style="font-size:9.5px;color:#94a3b8;">${esc(a.presetName)}</div>` : ''}</td>
             <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="caption" value="${esc(a.caption)}" style="font-size:11px;padding:3px 5px;min-width:150px;" /></td>
             <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="chapUrl" value="${esc(a.chapUrl)}" placeholder="⚠ Thiếu Link Chap 1..." style="font-size:11px;padding:3px 5px;min-width:150px;${noChap ? 'border-color:rgba(245,158,11,.6);' : ''}" /></td>
+            <td style="padding:5px 8px;">${stBadge}</td>
+            <td style="padding:5px 8px;">${lastTxt}</td>
             <td style="padding:5px 6px;text-align:center;"><button type="button" class="btn-sm" data-fba-del="${idx}" style="padding:2px 6px;font-size:10.5px;color:#fca5a5;">🗑</button></td>
           </tr>
         `;
@@ -6306,6 +6394,12 @@
       const avt = e.target.closest('[data-fbavtab]');
       if (avt) {
         fbAssignViewMode = avt.dataset.fbavtab;
+        renderFbAssignments();
+        return;
+      }
+      const asf = e.target.closest('[data-fbasf]');
+      if (asf) {
+        fbAssignStatusFilter = asf.dataset.fbasf;
         renderFbAssignments();
         return;
       }

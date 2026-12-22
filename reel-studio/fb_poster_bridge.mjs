@@ -604,6 +604,92 @@ export function getPostedHistoryStats() {
   return { postedCountByItem, postedKeysByPage, postedViasByItem };
 }
 
+/**
+ * Scan all dispatch queue state files (outputs/fb_queue/*.state.json) and Sheet state files
+ * (state.json / states/<nick>.json) to compute the real latest post status & last successful
+ * post timestamp for every (account, pageUrl) and globally per pageUrl.
+ */
+export function getPageDispatchStatuses() {
+  const byAccPage = {}; // `${acc}|${pKey}` -> { latestStatus, latestAt, latestTs, lastSuccessAt, lastSuccessTs, reason, source }
+  const lastSuccessByPage = {}; // pKey -> { at, ts, account, source }
+
+  const ingestRow = (accName, pageUrl, statusRaw, finishedAt, reason, source) => {
+    const pKey = normPageKey(pageUrl);
+    if (!pKey) return;
+    const status = String(statusRaw || '').toLowerCase();
+    const ts = Date.parse(finishedAt || '') || 0;
+    const key = `${accName}|${pKey}`;
+    if (!byAccPage[key]) {
+      byAccPage[key] = {
+        latestStatus: '',
+        latestAt: '',
+        latestTs: 0,
+        lastSuccessAt: '',
+        lastSuccessTs: 0,
+        reason: '',
+        source: '',
+      };
+    }
+    const rec = byAccPage[key];
+    if (ts >= rec.latestTs && (status === 'done' || status === 'error' || status === 'skipped')) {
+      rec.latestStatus = status;
+      rec.latestAt = finishedAt || '';
+      rec.latestTs = ts;
+      rec.reason = String(reason || '').slice(0, 180);
+      rec.source = source;
+    }
+    if (status === 'done' && ts >= rec.lastSuccessTs) {
+      rec.lastSuccessAt = finishedAt || '';
+      rec.lastSuccessTs = ts;
+    }
+    if (status === 'done') {
+      if (!lastSuccessByPage[pKey] || ts >= lastSuccessByPage[pKey].ts) {
+        lastSuccessByPage[pKey] = { at: finishedAt || '', ts, account: accName, source };
+      }
+    }
+  };
+
+  // 1. Dispatch queue state files: <account>_<stamp>.state.json
+  if (fs.existsSync(QUEUE_DIR)) {
+    const files = fs.readdirSync(QUEUE_DIR).filter((f) => f.endsWith('.state.json'));
+    for (const f of files) {
+      const m = f.match(/^(.+)_\d{14}\.state\.json$/);
+      const accName = m ? m[1] : f.split('_')[0];
+      const st = readJsonBomSafe(path.join(QUEUE_DIR, f), null);
+      const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
+      for (const info of Object.values(rows)) {
+        if (!info || typeof info !== 'object') continue;
+        ingestRow(accName, info.pageUrl, info.status, info.finishedAt, info.reason || info.error || info.message || '', 'dispatch');
+      }
+    }
+  }
+
+  // 2. Google Sheet state files per account
+  const accs = loadPosterAccounts();
+  for (const acc of accs) {
+    const prog = readSheetProgress(acc);
+    for (const e of prog.entries) {
+      ingestRow(acc.name, e.pageUrl, e.status, e.finishedAt, e.reason || '', 'sheet');
+    }
+  }
+
+  const dispatchStatusByAccPage = {};
+  for (const [k, v] of Object.entries(byAccPage)) {
+    dispatchStatusByAccPage[k] = {
+      latestStatus: v.latestStatus,
+      latestAt: v.latestAt,
+      lastSuccessAt: v.lastSuccessAt,
+      reason: v.reason,
+      source: v.source,
+    };
+  }
+  const cleanLastByPage = {};
+  for (const [k, v] of Object.entries(lastSuccessByPage)) {
+    cleanLastByPage[k] = { at: v.at, account: v.account, source: v.source };
+  }
+  return { dispatchStatusByAccPage, lastSuccessByPage: cleanLastByPage };
+}
+
 function loadReelsCache() {
   if (!fs.existsSync(REELS_CACHE_FILE)) return {};
   try { return JSON.parse(fs.readFileSync(REELS_CACHE_FILE, 'utf8')) || {}; } catch { return {}; }

@@ -20,6 +20,7 @@ import {
   listPosterAccounts,
   getPageCheckReport,
   getAccountSheetProgress,
+  getPageDispatchStatuses,
   getSavedPagesForAccount,
   savePagesForAccount,
   importPagesFromSheet,
@@ -1917,7 +1918,12 @@ const server = http.createServer(async (req, res) => {
         accounts: listPosterAccounts(),
         logs: fbLogsBuffer.slice(-200),
         ...getPostedHistoryStats(),
+        ...getPageDispatchStatuses(),
       });
+    }
+
+    if (req.method === 'GET' && p === '/api/poster/dispatch-statuses') {
+      return sendJson(res, 200, getPageDispatchStatuses());
     }
 
     if (req.method === 'POST' && p === '/api/poster/accounts') {

@@ -1,6 +1,6 @@
 {
-    "version":  "1.3.4",
-    "note":  "Sua loi nghiem trong khi gop chuong TTC Studio: KHONG bam \u0027Select visible drafts\u0027 chon 20 bai nua — chi chon DUNG so chuong cua bai bao hien tai (sap xep theo ID moi nhat) va khoa chon theo dung ID bai vua dang o buoc Chapter Links de khong bao gio gop lan bai bao khac.",
+    "version":  "1.3.5",
+    "note":  "Them bo loc trang thai (Tat ca / Da dang thanh cong / Chua dang / Loi-Bo qua) + cot \u0027Trang thai\u0027 va \u0027Dang gan nhat\u0027 (ngay gio + thoi gian tuong doi) ngay trong Bang phan phoi xem truoc, cap nhat theo thoi gian thuc tu file state.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
