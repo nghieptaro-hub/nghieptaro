@@ -1045,7 +1045,7 @@ async function runPipelineJob(jobId) {
             try {
               const sc = await scrapeStoryUrl({
                 url: primarySrc,
-                maxChapters: Number(job.maxChapters || 0),
+                maxChapters: Math.max(1, Math.min(20, Number(job.maxChapters || 20) || 20)),
                 chapterConcurrency: 6,
                 outDir: path.join(jobOutDir, 'scraped'),
                 slug: dl.id || `reel_${i + 1}`,
@@ -1097,7 +1097,7 @@ async function runPipelineJob(jobId) {
             try {
               const settingsNow = loadSettings();
               const cms = settingsNow.cmsConfig || {};
-              const maxCh = Number(job.maxChapters || 20) || 20;
+              const maxCh = Math.max(1, Math.min(20, Number(job.maxChapters || 20) || 20));
               // Reuse already-scraped chapter URLs for non-TreeIQ sites to avoid redundant network fetches!
               let chUrls;
               if (!isTree && scrapedChapterUrls.length > 0) {
@@ -1806,7 +1806,7 @@ const server = http.createServer(async (req, res) => {
         autoCommentLink: body.autoCommentLink !== false,
         autoPublishTtc: Boolean(body.autoPublishTtc),
         pauseForReview: Boolean(body.pauseForReview),
-        maxChapters: Math.max(0, Number(body.maxChapters || 0)),
+        maxChapters: Math.max(1, Math.min(20, Number(body.maxChapters || 20) || 20)),
         targetProject: String(body.targetProject || '').trim(),
         presetIds,
         reels: uniqueUrls.map((u) => ({ url: u, status: 'pending', scrapeStatus: 'pending', sourceUrl: '' })),
@@ -2362,7 +2362,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const sc = await scrapeStoryUrl({
           url: nextUrl,
-          maxChapters: Number(body.maxChapters ?? job.maxChapters ?? 0),
+          maxChapters: Math.max(1, Math.min(20, Number(body.maxChapters ?? job.maxChapters ?? 20) || 20)),
           outDir: path.join(jobOutDir, 'scraped'),
           slug: reel.meta?.id || `reel_${idx + 1}`,
           onLog: (m) => pushLog(m, 'info', `CÀO#${idx + 1}`),
@@ -2548,7 +2548,7 @@ const server = http.createServer(async (req, res) => {
         autoCommentLink: false,
         autoPublishTtc: false,
         pauseForReview: false,
-        maxChapters: 0,
+        maxChapters: 20,
         targetProject,
         presetIds: chosenPresets.map((x) => x.id),
         reels: [{

@@ -583,7 +583,8 @@ async function _publishToTtcStudioInner({
 
       const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
       const pickedUrls = rawLines.slice(0, cap);
-      onLog(`✅ TreeIQ tìm được ${rawLines.length} chương — copy ${pickedUrls.length} link lên ô "Article URLs *" và bấm Import!`);
+      const cutNote = rawLines.length > cap ? ` (tự cắt tối đa ${cap} chương đầu)` : '';
+      onLog(`✅ TreeIQ tìm được ${rawLines.length} chương — copy ${pickedUrls.length} link${cutNote} lên ô "Article URLs *" và bấm Import!`);
       await submitUrlsOnForm(pickedUrls);
     } else {
       onLog(`Đang dán ${batch.length} link chương lên ô "Article URLs *" và bấm Import...`);
