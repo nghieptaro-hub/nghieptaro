@@ -2123,6 +2123,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn-sm" id="btnFbPostRefresh">↻ Tải lại</button>
             <button type="button" class="btn-sm" id="btnFbCheckSelectedVias" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Check VIA đã tích</button>
+            <button type="button" class="btn-green btn-sm" id="btnFbRunSheetsSelected" title="Chạy đăng song song trực tiếp từ link Google Sheet của các VIA đã tích">📄 Chạy Sheet (VIA tích)</button>
             <button type="button" class="btn-sm" id="btnFbPostAddAcc" style="border-color:#6366f1;color:#c7d2fe;">+ Thêm VIA</button>
             <button type="button" class="btn-red btn-sm" id="btnFbPostStopAll">■ Dừng tất cả</button>
           </div>
@@ -5788,8 +5789,15 @@
               <button type="button" class="btn-sm" data-fbact="check-pages" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔎 Check</button>
             </div>
             <div style="display:flex;gap:4px;">
+              <button type="button" class="btn-green btn-sm" data-fbact="run-sheet" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="${a.hasSheet ? 'Chạy đăng trực tiếp từ Google Sheet đã lưu (tự bỏ qua bài đã đăng)' : 'Chưa điền link Google Sheet — bấm Sửa để dán'}" style="flex:1;padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">📄 Chạy Sheet</button>
+              <button type="button" class="btn-sm" data-fbact="test-sheet" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Test đăng 1 bài từ Sheet" style="padding:4px 6px;font-size:10.5px;border-color:#f59e0b;color:#fde68a;opacity:${a.hasSheet ? '1' : '.45'};">🧪</button>
+              <button type="button" class="btn-sm" data-fbact="dry-run" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Kiểm tra dữ liệu Sheet (không đăng)" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">👁</button>
+              <button type="button" class="btn-sm" data-fbact="retry-skipped" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Thử lại các dòng đã bỏ qua" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">↻</button>
+              <button type="button" class="btn-sm" data-fbact="reset-state" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Reset tiến độ Sheet để chạy lại từ đầu" style="padding:4px 6px;font-size:10.5px;color:#fca5a5;opacity:${a.hasSheet ? '1' : '.45'};">↺</button>
+            </div>
+            <div style="display:flex;gap:4px;">
               <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="flex:1;padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
-              ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch gần nhất">▶ Tiếp</button>` : ''}
+              ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch phân phối gần nhất">▶ Tiếp</button>` : ''}
               ${a.running ? `<button type="button" class="btn-red btn-sm" data-fbact="stop" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;">■ Dừng</button>` : ''}
             </div>
           </div>
@@ -6021,6 +6029,17 @@
       }
       if (ok > 0) toast(`Đã bắt đầu Check Page ẩn cho ${ok} VIA!`);
     });
+    if ($('btnFbRunSheetsSelected')) {
+      $('btnFbRunSheetsSelected').addEventListener('click', async () => {
+        const names = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && a.hasSheet && !a.running).map((a) => a.name);
+        if (names.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đã điền link Google Sheet (và đang không chạy)!', true);
+        if (!confirm(`Bắt đầu chạy đăng song song trực tiếp từ Google Sheet cho: ${names.join(', ')}?`)) return;
+        try {
+          const res = await api('/api/poster/run-all-sheets', { method: 'POST', body: JSON.stringify({ names }) });
+          toast(`Đã khởi chạy đăng từ Sheet cho ${(res.started || []).length} VIA (${(res.started || []).join(', ')})!`);
+        } catch (err) { toast(err.message, true); }
+      });
+    }
     $('btnFbClearLogs').addEventListener('click', () => { fbPostLogs = []; renderFbPostLogs(); });
     $('btnFbPostStopAll').addEventListener('click', async () => {
       try {
@@ -6210,6 +6229,9 @@
         }
         if (act === 'report') {
           openFbPageReport(name);
+          return;
+        }
+        if (act === 'reset-state' && !confirm(`Xóa tiến độ Google Sheet đã lưu của "${name}" để chạy lại từ dòng bắt đầu?`)) {
           return;
         }
         try {
