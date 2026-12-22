@@ -105,6 +105,45 @@ function saveLastBatches(obj) {
   fs.writeFileSync(LAST_BATCH_FILE, JSON.stringify(obj, null, 2), 'utf8');
 }
 
+function getStateFilePath(acc) {
+  return acc.stateFile
+    ? path.resolve(POSTER_DIR, acc.stateFile)
+    : path.join(POSTER_DIR, 'states', `${acc.name}.json`);
+}
+
+function readSheetProgress(acc) {
+  const sf = getStateFilePath(acc);
+  const st = readJsonBomSafe(sf, null);
+  const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
+  let done = 0;
+  let skipped = 0;
+  let error = 0;
+  const entries = [];
+  for (const [rowNum, info] of Object.entries(rows)) {
+    if (!info || typeof info !== 'object') continue;
+    const status = String(info.status || '').toLowerCase();
+    if (status === 'done') done++;
+    else if (status === 'skipped') skipped++;
+    else if (status === 'error') error++;
+    entries.push({
+      rowNum: Number(rowNum) || rowNum,
+      status,
+      id: info.id || '',
+      pageUrl: info.pageUrl || '',
+      reason: info.reason || info.error || info.message || '',
+      finishedAt: info.finishedAt || '',
+    });
+  }
+  entries.sort((a, b) => Number(a.rowNum) - Number(b.rowNum));
+  return { total: done + skipped + error, done, skipped, error, entries };
+}
+
+export function getAccountSheetProgress(name) {
+  const acc = loadPosterAccounts().find((a) => a.name === name);
+  if (!acc) return { total: 0, done: 0, skipped: 0, error: 0, entries: [] };
+  return readSheetProgress(acc);
+}
+
 export function listPosterAccounts() {
   const list = loadPosterAccounts();
   const pagesStore = loadPagesStore();
@@ -117,12 +156,13 @@ export function listPosterAccounts() {
     let pageCheckSummary = null;
     if (fs.existsSync(pcFile)) {
       try {
-        const pc = JSON.parse(fs.readFileSync(pcFile, 'utf8'));
+        const pc = JSON.parse(fs.readFileSync(pcFile, 'utf8').replace(/^\uFEFF/, ''));
         pageCheckSummary = pc.summary || null;
       } catch {}
     }
     const savedPages = Array.isArray(pagesStore[a.name]) ? pagesStore[a.name] : [];
     const lb = lastBatches[a.name] || null;
+    const prog = readSheetProgress(a);
     return {
       name: a.name,
       enabled: a.enabled !== false,
@@ -141,6 +181,7 @@ export function listPosterAccounts() {
       startedAt: run ? run.startedAt : null,
       savedPagesCount: savedPages.length,
       pageCheckSummary,
+      sheetProgress: { total: prog.total, done: prog.done, skipped: prog.skipped, error: prog.error },
       lastBatch: lb,
     };
   });

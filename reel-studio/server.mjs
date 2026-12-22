@@ -19,6 +19,7 @@ import {
   savePosterAccounts,
   listPosterAccounts,
   getPageCheckReport,
+  getAccountSheetProgress,
   getSavedPagesForAccount,
   savePagesForAccount,
   importPagesFromSheet,
@@ -51,6 +52,10 @@ function pushFbLog(name, text, level = 'info') {
   if (fbLogsBuffer.length > 500) fbLogsBuffer.shift();
   broadcast('fb_log', entry);
   pushLog(clean, level === 'error' ? 'error' : (level === 'warn' ? 'warn' : 'info'), `POSTER:${name}`);
+  // Refresh live VIA counters whenever a row finishes/skips/errors
+  if (/hoàn tất dòng|đã đăng xong|bỏ qua dòng|lỗi dòng|dừng do lỗi|exit \d|hoàn tất \[/i.test(clean)) {
+    try { broadcastFbStatus(); } catch {}
+  }
 }
 function broadcastFbStatus(list) {
   broadcast('fb_status', list || listPosterAccounts());
@@ -1924,6 +1929,13 @@ const server = http.createServer(async (req, res) => {
       const out = listPosterAccounts();
       broadcastFbStatus(out);
       return sendJson(res, 200, { ok: true, accounts: out });
+    }
+
+    const posterProgMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/progress$/);
+    if (req.method === 'GET' && posterProgMatch) {
+      const name = decodeURIComponent(posterProgMatch[1]);
+      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
+      return sendJson(res, 200, { name, ...getAccountSheetProgress(name) });
     }
 
     const posterPcMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/page-check$/);

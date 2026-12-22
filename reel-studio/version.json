@@ -13,6 +13,6 @@
                   "Start_ReelStudio.bat",
                   "fb-reel-poster/post_reels.mjs"
               ],
-    "version":  "1.2.3",
-    "note":  "Them day du nut dang truc tiep tu Google Sheet tren tung VIA (Chay Sheet, Test 1 bai, Kiem tra Dry-run, Thu lai dong bo qua, Reset tien do, Chay Sheet song song cac VIA da tich) + bao gom render cuon chieu v1.2.2."
+    "version":  "1.2.4",
+    "note":  "Hien thi tien do dang Sheet truc tiep tren tung the VIA (Da chay / Thanh cong / Bo qua / Loi) + modal xem chi tiet tung dong va ly do loi theo thoi gian thuc."
 }
