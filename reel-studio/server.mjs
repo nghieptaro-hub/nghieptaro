@@ -33,6 +33,11 @@ import {
   openPosterLogin,
   openPosterExtensions,
   loadLastBatches,
+  loadBlockedPages,
+  getBlockedPageKeys,
+  addBlockedPages,
+  removeBlockedPage,
+  clearAllBlockedPages,
   recordPostedHistory,
   getPagePostedHistory,
   getPostedHistoryStats,
@@ -301,6 +306,70 @@ async function enrichContentItem(it, batchId, batchDate) {
     duration,
     thumbUrl: hasOut ? `/api/video-thumb?path=${encodeURIComponent(it.outputPath)}` : '',
   };
+}
+
+function extractReelIdFromUrl(u) {
+  const m = String(u || '').match(/(?:\/reel\/|\/videos\/|[?&]v=)(\d{8,})/i);
+  return m ? m[1] : '';
+}
+
+function normStoryUrlForReuse(u) {
+  const clean = unwrapRedirectUrl(String(u || '').trim());
+  if (!/^https?:\/\//i.test(clean)) return '';
+  try {
+    const p = new URL(clean);
+    p.hash = '';
+    return p.href.replace(/\/+$/, '').toLowerCase();
+  } catch {
+    return clean.split('#')[0].replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function isOwnPublishedArticleUrl(rawUrl, settingsObj = null) {
+  const clean = unwrapRedirectUrl(String(rawUrl || '').trim());
+  if (!/^https?:\/\//i.test(clean)) return false;
+  try {
+    const host = new URL(clean).hostname.toLowerCase();
+    if (/(^|\.)zaply\.live$/i.test(host)) return true;
+    const cfgDom = String(settingsObj?.cmsConfig?.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+    if (cfgDom && cfgDom.includes('.') && (host === cfgDom || host.endsWith(`.${cfgDom}`))) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function findReusableCompletedReel(currentJobId, reelUrl, sourceUrl) {
+  const targetReelId = extractReelIdFromUrl(reelUrl);
+  const targetSrcNorm = normStoryUrlForReuse(sourceUrl);
+  if (!targetReelId && !targetSrcNorm) return null;
+  const allJobs = loadJobs();
+  for (const j of allJobs) {
+    if (!j || j.id === currentJobId) continue;
+    for (const r of (j.reels || [])) {
+      if (!r) continue;
+      const rId = extractReelIdFromUrl(r.url || '');
+      const rSrcNorm = normStoryUrlForReuse(r.sourceUrl || '');
+      const rChapNorm = normStoryUrlForReuse(r.chap1Url || '');
+      const hitByReel = Boolean(targetReelId && rId && targetReelId === rId);
+      const hitBySrc = Boolean(targetSrcNorm && (targetSrcNorm === rSrcNorm || (rChapNorm && targetSrcNorm === rChapNorm)));
+      if (!hitByReel && !hitBySrc) continue;
+
+      const hasScrapedFile = Boolean(r.scrapeStatus === 'done' && r.scraped?.jsonPath && fs.existsSync(r.scraped.jsonPath));
+      const hasChap = Boolean(r.chap1Url && /^https?:\/\//i.test(r.chap1Url));
+      if (!hasScrapedFile && !hasChap) continue;
+      return {
+        jobId: j.id,
+        matchedBy: hitByReel ? 'reel' : 'source',
+        sourceUrl: r.sourceUrl || '',
+        cleanCaption: r.cleanCaption || '',
+        rawCaption: r.rawCaption || '',
+        scraped: hasScrapedFile ? r.scraped : null,
+        chap1Url: hasChap ? r.chap1Url : '',
+      };
+    }
+  }
+  return null;
 }
 
 function isJobItemComplete(job, reel, item) {
@@ -1034,8 +1103,70 @@ async function runPipelineJob(jobId) {
         }
         reel.sourceUrl = primarySrc;
 
+        // Smart Repost Reuse:
+        // 1) If this Reel ID or source URL already has scraped content + Link Chap 1 from a previous job,
+        //    keep original Caption + scraped story + Link Chap 1 and jump straight to rendering!
+        // 2) If primarySrc is already a published article on the user's own site (*.zaply.live / cms domain),
+        //    NEVER re-import it to TTC Studio — reuse it directly as Link Chap 1!
+        const settingsNowForReuse = loadSettings();
+        const reusedPrev = findReusableCompletedReel(job.id, reel.url, primarySrc);
+        const isOwnPub = isOwnPublishedArticleUrl(primarySrc, settingsNowForReuse);
+
+        if (reusedPrev) {
+          if (!primarySrc && reusedPrev.sourceUrl) {
+            primarySrc = reusedPrev.sourceUrl;
+            reel.sourceUrl = primarySrc;
+          }
+          if ((!reel.cleanCaption || reel.cleanCaption.length < 20) && reusedPrev.cleanCaption) {
+            reel.cleanCaption = reusedPrev.cleanCaption;
+            reel.rawCaption = reusedPrev.rawCaption || reusedPrev.cleanCaption;
+            for (const item of job.items) {
+              if (item.reelUrl === reel.url) {
+                item.cleanCaption = reel.cleanCaption;
+                item.rawCaption = reel.rawCaption;
+              }
+            }
+          }
+        }
+
         let scrapedChapterUrls = [];
-        if (job.autoScrape !== false) {
+        let skipTtcForReuse = false;
+
+        if (reusedPrev && reusedPrev.scraped && (reusedPrev.chap1Url || isOwnPub)) {
+          const finalChap = reusedPrev.chap1Url || primarySrc;
+          reel.scrapeStatus = 'done';
+          reel.scraped = { ...reusedPrev.scraped };
+          reel.scrapeError = '';
+          reel.ttcStatus = 'done';
+          reel.chap1Url = finalChap;
+          reel.ttcError = '';
+          reel.reusedFromJobId = reusedPrev.jobId;
+          skipTtcForReuse = true;
+          for (const item of job.items) {
+            if (item.reelUrl === reel.url) {
+              item.scrapedTitle = reel.scraped.title;
+              item.chapterCount = reel.scraped.chapterCount;
+              item.scrapedJsonPath = reel.scraped.jsonPath;
+              item.scrapedTxtPath = reel.scraped.txtPath;
+              item.chapUrl = finalChap;
+              if (primarySrc && (!item.sourceUrls || item.sourceUrls.length === 0)) {
+                item.sourceUrls = [primarySrc];
+              }
+            }
+          }
+          pushLog(`♻️ Bài đăng lại đã có sẵn báo cào + Link Chap 1 (${reusedPrev.jobId}) — giữ nguyên Caption & thông tin, bỏ qua cào/TTC và render ngay!`, 'success', `REUSE#${i + 1}`);
+          persistJob();
+          if (!ctrl.cancelled) enqueueRenderForReel(reel.url);
+          continue;
+        }
+
+        if (reusedPrev && reusedPrev.scraped) {
+          reel.scrapeStatus = 'done';
+          reel.scraped = { ...reusedPrev.scraped };
+          reel.scrapeError = '';
+          reel.reusedFromJobId = reusedPrev.jobId;
+          pushLog(`♻️ Đã tái sử dụng nội dung báo cào từ lô trước (${reusedPrev.jobId}) — không cần cào lại!`, 'info', `REUSE#${i + 1}`);
+        } else if (job.autoScrape !== false) {
           if (!primarySrc) {
             reel.scrapeStatus = 'needs_manual';
             if (!reel.scrapeError) {
@@ -1070,13 +1201,31 @@ async function runPipelineJob(jobId) {
                 .filter((u) => /^https:\/\//i.test(u));
               reel.scrapeError = '';
             } catch (scErr) {
-              reel.scrapeStatus = 'needs_manual';
-              reel.scrapeError = scErr?.message || String(scErr);
-              pushLog(`⚠️ Cào link #${i + 1} cần nhập tay: ${reel.scrapeError}`, 'warn', `CÀO#${i + 1}`);
+              reel.scrapeStatus = isOwnPub ? 'done' : 'needs_manual';
+              reel.scrapeError = isOwnPub ? '' : (scErr?.message || String(scErr));
+              pushLog(isOwnPub
+                ? `♻️ Link báo đã xuất bản sẵn không cần cào lại — giữ nguyên Caption & Link Chap 1.`
+                : `⚠️ Cào link #${i + 1} cần nhập tay: ${reel.scrapeError}`, isOwnPub ? 'info' : 'warn', `CÀO#${i + 1}`);
             }
           }
         } else {
           reel.scrapeStatus = 'skipped';
+        }
+
+        // If primarySrc is already a published article on the user's own site, use it directly as Link Chap 1 (skip TTC!)
+        if (isOwnPub || (reusedPrev && reusedPrev.chap1Url)) {
+          const finalChap = isOwnPub ? primarySrc : reusedPrev.chap1Url;
+          reel.ttcStatus = 'done';
+          reel.chap1Url = finalChap;
+          reel.ttcError = '';
+          reel.reusedLink = true;
+          skipTtcForReuse = true;
+          for (const item of job.items) {
+            if (item.reelUrl === reel.url) {
+              item.chapUrl = finalChap;
+            }
+          }
+          pushLog(`♻️ Đã có sẵn Link Chap 1 (${finalChap}) — bỏ qua đăng trùng lên TTC Studio!`, 'success', `TTC#${i + 1}`);
         }
 
         if (reel.scraped) {
@@ -1092,7 +1241,7 @@ async function runPipelineJob(jobId) {
         persistJob();
 
         // Overlap TTC Studio publishing into warm FIFO queue while remaining stories keep scraping in parallel!
-        if (!ctrl.cancelled && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
+        if (!ctrl.cancelled && !skipTtcForReuse && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
           const isTree = /treeiq\.biz/i.test(primarySrc);
           const qInfo = getTtcQueueStatus();
           reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
@@ -1918,9 +2067,28 @@ const server = http.createServer(async (req, res) => {
         available: isPosterAvailable(),
         accounts: listPosterAccounts(),
         logs: fbLogsBuffer.slice(-200),
+        blockedPagesCount: loadBlockedPages().length,
         ...getPostedHistoryStats(),
         ...getPageDispatchStatuses(),
       });
+    }
+
+    if (req.method === 'GET' && p === '/api/poster/blocked-pages') {
+      return sendJson(res, 200, { blocked: loadBlockedPages() });
+    }
+    if (req.method === 'POST' && p === '/api/poster/blocked-pages') {
+      const body = await readJsonBody(req);
+      const entries = Array.isArray(body.pages) ? body.pages : [];
+      const resBlk = addBlockedPages(entries, body.reason || 'Đã lọc/xóa');
+      broadcastFbStatus();
+      return sendJson(res, 200, { ok: true, ...resBlk });
+    }
+    if (req.method === 'DELETE' && p === '/api/poster/blocked-pages') {
+      const all = url.searchParams.get('all') === '1';
+      const pageUrl = url.searchParams.get('pageUrl') || '';
+      const resUnblk = all ? clearAllBlockedPages() : removeBlockedPage(pageUrl);
+      broadcastFbStatus();
+      return sendJson(res, 200, { ok: true, ...resUnblk });
     }
 
     if (req.method === 'GET' && p === '/api/poster/dispatch-statuses') {
@@ -2004,9 +2172,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && posterImportMatch) {
       const name = decodeURIComponent(posterImportMatch[1]);
       try {
-        const pages = await importPagesFromSheet(name);
+        const { pages, blockedSkipped } = await importPagesFromSheet(name);
         broadcastFbStatus();
-        return sendJson(res, 200, { ok: true, name, count: pages.length, pages });
+        return sendJson(res, 200, { ok: true, name, count: pages.length, blockedSkipped, pages });
       } catch (err) {
         return sendJson(res, 400, { error: err?.message || String(err) });
       }
@@ -2195,7 +2363,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Chưa có dòng phân phối nào — hãy bấm "Tự động ghép cặp" trước!' });
       }
 
-      // Group rows by VIA account
+      // Group rows by VIA account (auto-skip globally blacklisted Pages!)
+      const blockedKeys = getBlockedPageKeys();
+      let blockedDropped = 0;
       const byAcc = new Map();
       const dispatchedItemIds = new Set();
       for (const a of assignments) {
@@ -2203,12 +2373,20 @@ const server = http.createServer(async (req, res) => {
         const pageUrl = String(a.pageUrl || '').trim();
         const videoPath = String(a.videoPath || '').trim();
         if (!nick || !pageUrl || !videoPath) continue;
+        if (blockedKeys.has(pageUrl.toLowerCase().replace(/\/+$/, ''))) {
+          blockedDropped++;
+          continue;
+        }
         if (!byAcc.has(nick)) byAcc.set(nick, []);
         byAcc.get(nick).push(a);
         if (a.itemId) dispatchedItemIds.add(String(a.itemId));
       }
       if (byAcc.size === 0) {
-        return sendJson(res, 400, { error: 'Các dòng phân phối thiếu VIA, Link Page hoặc File Video.' });
+        return sendJson(res, 400, {
+          error: blockedDropped > 0
+            ? `Toàn bộ ${blockedDropped} dòng đều thuộc Danh sách Page bị chặn (mất/0 view) nên đã bị bỏ qua.`
+            : 'Các dòng phân phối thiếu VIA, Link Page hoặc File Video.',
+        });
       }
 
       const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
@@ -2337,9 +2515,26 @@ const server = http.createServer(async (req, res) => {
       }
       const startUrl = unwrapRedirectUrl(String(body.sourceUrl ?? snapReel.sourceUrl ?? '').trim());
       if (!/^https?:\/\//i.test(startUrl)) return sendJson(res, 400, { error: 'Hãy dán link truyện nguồn vào ô cột 2 trước!' });
+      const cms = loadSettings().cmsConfig || {};
+
+      // Never re-publish an already-published article on the user's own site (*.zaply.live / cms domain)
+      if (isOwnPublishedArticleUrl(startUrl, loadSettings())) {
+        updateTtcReel((j, r) => {
+          r.sourceUrl = startUrl;
+          r.ttcStatus = 'done';
+          r.chap1Url = startUrl;
+          r.ttcError = '';
+          r.reusedLink = true;
+          for (const it of (j.items || [])) {
+            if (it.reelUrl === r.url) it.chapUrl = startUrl;
+          }
+        });
+        pushLog(`♻️ Link đã là bài báo xuất bản sẵn (${startUrl}) — tự gán làm Link Chap 1, không đăng trùng lên TTC!`, 'success', `TTC#${idx + 1}`);
+        return sendJson(res, 200, { ok: true, chap1Url: startUrl, reused: true });
+      }
+
       const maxCh = Math.max(1, Math.min(20, Number(body.maxChapters ?? snapJob.maxChapters ?? 2) || 20));
       const storyTitle = snapReel.scraped?.title || '';
-      const cms = loadSettings().cmsConfig || {};
 
       const qNow = getTtcQueueStatus();
       updateTtcReel((_j, r) => {

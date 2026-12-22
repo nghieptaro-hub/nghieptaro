@@ -11,6 +11,7 @@ const ACCOUNTS_FILE = path.join(POSTER_DIR, 'accounts.json');
 const SCRIPT_FILE = path.join(POSTER_DIR, 'post_reels.mjs');
 const PAGES_STORE_FILE = path.join(__dirname, 'fb_poster_pages.json');
 const POSTED_HISTORY_FILE = path.join(__dirname, 'posted_history.json');
+const BLOCKED_PAGES_FILE = path.join(__dirname, 'blocked_pages.json');
 const REELS_CACHE_FILE = path.join(__dirname, 'page_reels_cache.json');
 const FB_READER_PROFILE_DIR = path.join(__dirname, 'fb-reader-profile');
 const QUEUE_DIR = path.join(__dirname, 'outputs', 'fb_queue');
@@ -189,7 +190,9 @@ export function listPosterAccounts() {
 
 export function getSavedPagesForAccount(name) {
   const store = loadPagesStore();
-  const list = Array.isArray(store[name]) ? store[name] : [];
+  const blocked = getBlockedPageKeys();
+  const list = (Array.isArray(store[name]) ? store[name] : [])
+    .filter((p) => !blocked.has(normPageKey(p.pageUrl)));
   const acc = loadPosterAccounts().find((a) => a.name === name);
   const pcMap = new Map();
   if (acc) {
@@ -313,18 +316,24 @@ export async function importPagesFromSheet(name) {
 
   const pages = [];
   const seen = new Set();
+  const blocked = getBlockedPageKeys();
+  let blockedSkipped = 0;
   for (let i = 2; i < records.length; i++) {
     const r = records[i];
     const id = String(r[colId] ?? '').trim();
     const pageUrl = String(r[colPage] ?? '').trim();
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) continue;
-    const key = pageUrl.toLowerCase();
+    const key = normPageKey(pageUrl);
     if (seen.has(key)) continue;
     seen.add(key);
+    if (blocked.has(key)) {
+      blockedSkipped++;
+      continue;
+    }
     pages.push({ id, pageUrl, label: '' });
   }
   savePagesForAccount(name, pages);
-  return getSavedPagesForAccount(name);
+  return { pages: getSavedPagesForAccount(name), blockedSkipped };
 }
 
 function csvCell(v) {
@@ -576,6 +585,81 @@ function normPageKey(u) {
 export function loadPostedHistory() {
   const raw = readJsonBomSafe(POSTED_HISTORY_FILE, []);
   return Array.isArray(raw) ? raw : [];
+}
+
+// ================= GLOBAL PAGE BLACKLIST (persists across dead/replaced VIAs) =================
+export function loadBlockedPages() {
+  const raw = readJsonBomSafe(BLOCKED_PAGES_FILE, []);
+  return Array.isArray(raw) ? raw : [];
+}
+
+function saveBlockedPages(list) {
+  fs.writeFileSync(BLOCKED_PAGES_FILE, JSON.stringify(list, null, 2), 'utf8');
+}
+
+export function getBlockedPageKeys() {
+  return new Set(loadBlockedPages().map((b) => normPageKey(b.pageUrl || b.key)).filter(Boolean));
+}
+
+export function addBlockedPages(entries = [], defaultReason = 'Đã lọc/xóa') {
+  const list = loadBlockedPages();
+  const byKey = new Map(list.map((b) => [normPageKey(b.pageUrl || b.key), b]));
+  const now = new Date().toISOString();
+  let added = 0;
+  for (const e of entries) {
+    const pageUrl = String(e?.pageUrl || '').trim();
+    const key = normPageKey(pageUrl);
+    if (!key) continue;
+    if (byKey.has(key)) {
+      const ex = byKey.get(key);
+      if (e.pageName && !ex.pageName) ex.pageName = String(e.pageName).trim();
+      if (e.reason) ex.reason = String(e.reason).trim();
+      continue;
+    }
+    const rec = {
+      key,
+      pageUrl,
+      pageName: String(e?.pageName || e?.id || '').trim(),
+      reason: String(e?.reason || defaultReason).trim(),
+      fromAccount: String(e?.fromAccount || '').trim(),
+      blockedAt: now,
+    };
+    list.unshift(rec);
+    byKey.set(key, rec);
+    added++;
+  }
+  saveBlockedPages(list);
+
+  // Strip newly blocked Pages from EVERY VIA's saved list immediately
+  const blockedSet = new Set(byKey.keys());
+  const store = loadPagesStore();
+  let storeChanged = false;
+  for (const accName of Object.keys(store)) {
+    const orig = Array.isArray(store[accName]) ? store[accName] : [];
+    const filtered = orig.filter((p) => !blockedSet.has(normPageKey(p.pageUrl)));
+    if (filtered.length !== orig.length) {
+      store[accName] = filtered;
+      storeChanged = true;
+    }
+  }
+  if (storeChanged) savePagesStore(store);
+
+  return { added, total: list.length, blocked: list };
+}
+
+export function removeBlockedPage(pageUrl) {
+  const key = normPageKey(pageUrl);
+  const list = loadBlockedPages();
+  const next = list.filter((b) => normPageKey(b.pageUrl || b.key) !== key);
+  if (next.length === list.length) return { removed: false, blocked: list };
+  saveBlockedPages(next);
+  return { removed: true, blocked: next };
+}
+
+export function clearAllBlockedPages() {
+  const list = loadBlockedPages();
+  saveBlockedPages([]);
+  return { removed: list.length, blocked: [] };
 }
 
 function savePostedHistory(list) {
@@ -873,11 +957,26 @@ export async function getPagePostedHistory(pageUrl) {
     }
   }
 
-  const history = [...direct, ...sheetEntries].sort((a, b) => (Date.parse(b.postedAt || 0) || 0) - (Date.parse(a.postedAt || 0) || 0));
+  const sorted = [...direct, ...sheetEntries].sort((a, b) => (Date.parse(b.postedAt || 0) || 0) - (Date.parse(a.postedAt || 0) || 0));
+  // Deduplicate repeated dispatches of the exact same video+page+account (keep latest + repeatCount)
+  const deduped = [];
+  const seenMap = new Map();
+  for (const h of sorted) {
+    const fileKey = h.videoPath ? path.basename(h.videoPath).toLowerCase() : String(h.title || '').toLowerCase();
+    const key = `${h.account || ''}|${fileKey}|${h.source || ''}`;
+    if (seenMap.has(key)) {
+      const existing = seenMap.get(key);
+      existing.repeatCount = (existing.repeatCount || 1) + 1;
+      continue;
+    }
+    const item = { ...h, repeatCount: 1 };
+    seenMap.set(key, item);
+    deduped.push(item);
+  }
   const cache = loadReelsCache();
   return {
     pageUrl,
-    history,
+    history: deduped,
     cachedScan: cache[pKey] || null,
   };
 }

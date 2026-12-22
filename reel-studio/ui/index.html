@@ -2168,6 +2168,9 @@
                 <button type="button" class="btn-sm" id="btnFbPastePages">📋 Dán list Page</button>
                 <button type="button" class="btn-sm" id="btnFbPagesAll">✓ Hết (lọc)</button>
                 <button type="button" class="btn-sm" id="btnFbPagesNone">Bỏ (lọc)</button>
+                <button type="button" class="btn-sm" id="btnFbPagesDelChecked" title="Xóa khỏi danh sách các Page đang tích chọn" style="border-color:rgba(239,68,68,.45);color:#fca5a5;">🗑 Xóa đã tích</button>
+                <button type="button" class="btn-sm" id="btnFbPagesCleanDead" title="Xóa nhanh các Page Mất/Lỗi hoặc 0 view (sau khi đã Check Page)" style="border-color:rgba(245,158,11,.5);color:#fde68a;">🧹 Xóa Mất/0v</button>
+                <button type="button" class="btn-sm" id="btnFbBlockedList" title="Xem &amp; bỏ chặn các Page đã lọc bỏ (áp dụng chung cho cả VIA cũ lẫn VIA mới)" style="border-color:rgba(148,163,184,.45);color:#cbd5e1;">🚫 Chặn (<span id="fbBlockedCount">0</span>)</button>
               </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;align-items:center;">
                 <select id="fbPostPageFilter" style="font-size:11px;padding:4px 6px;width:auto;">
@@ -2175,6 +2178,8 @@
                   <option value="admin">✅ Chỉ Page Còn</option>
                   <option value="hot">🔥 Reach ≥ 150</option>
                   <option value="eligible">🕒 Đủ ≥ Xh (đăng được)</option>
+                  <option value="dead">❌ Page Mất / Lỗi / View</option>
+                  <option value="noview">📉 Page 0 view</option>
                 </select>
                 <select id="fbPostPageSort" style="font-size:11px;padding:4px 6px;width:auto;">
                   <option value="sheet">Thứ tự Sheet</option>
@@ -2443,6 +2448,23 @@
           <div id="fbPvScanGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;"></div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- FB Poster Global Blocked Pages Modal -->
+  <div class="modal-bg" id="fbBlockedModal">
+    <div class="modal" style="max-width:640px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
+        <div>
+          <b style="font-size:14px;">🚫 Danh sách Page đã chặn toàn hệ thống (<span id="fbBlkModalCount">0</span>)</b>
+          <div style="font-size:11px;color:var(--muted);">Áp dụng chung cho <b>TẤT CẢ VIA</b> (kể cả khi bạn thay VIA mới — bấm Nạp Page từ Sheet cũng tự bỏ qua).</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn-sm" id="btnFbBlkClearAll" style="color:#fde68a;border-color:rgba(245,158,11,.5);">↺ Bỏ chặn hết</button>
+          <button type="button" class="btn-sm" id="btnCloseFbBlocked">Đóng</button>
+        </div>
+      </div>
+      <div id="fbBlockedBody" style="max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
     </div>
   </div>
 
@@ -5858,6 +5880,7 @@
         fbPostedViasByItem = accRes.postedViasByItem || {};
         fbDispatchByAccPage = accRes.dispatchStatusByAccPage || {};
         fbLastSuccessByPage = accRes.lastSuccessByPage || {};
+        if ($('fbBlockedCount')) $('fbBlockedCount').textContent = accRes.blockedPagesCount ?? 0;
         if (fbCheckedAccs.size === 0 && fbPostAccounts.length > 0) {
           const firstReady = fbPostAccounts.find((a) => a.hasProfile) || fbPostAccounts[0];
           fbCheckedAccs.add(firstReady.name);
@@ -5966,6 +5989,8 @@
           if (pg.status === 'missing' || pg.status === 'error' || pg.status === 'view_only') return false;
           if (Number.isFinite(pg.lastPostHoursAgo) && pg.lastPostHoursAgo < minHrs) return false;
         }
+        if (flt === 'dead' && pg.status !== 'missing' && pg.status !== 'error' && pg.status !== 'view_only') return false;
+        if (flt === 'noview' && (pg.maxViews || 0) > 0) return false;
         if (q) {
           const hay = `${pg.id || ''} ${pg.pageName || ''} ${pg.pageUrl || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -6019,6 +6044,7 @@
               ${stBadge}
             </label>
             <button type="button" class="btn-sm" data-fbpgvids="${esc(pg.pageUrl)}" data-fbpgacc="${esc(name)}" data-fbpgname="${esc(pg.pageName || pg.id || '')}" title="Xem video đã đăng &amp; quét Reels của Page này" style="padding:2px 6px;font-size:10.5px;flex-shrink:0;border-color:rgba(14,165,233,.45);color:#7dd3fc;">📺</button>
+            <button type="button" class="btn-sm" data-fbpgdel="${esc(pg.pageUrl)}" data-fbpgacc="${esc(name)}" data-fbpgname="${esc(pg.pageName || pg.id || '')}" title="Xóa Page này khỏi danh sách chọn đăng của ${esc(name)}" style="padding:2px 6px;font-size:10.5px;flex-shrink:0;border-color:rgba(239,68,68,.4);color:#fca5a5;">🗑</button>
           </div>
         `;
       }).join('');
@@ -6240,9 +6266,135 @@
       for (const pg of getFilteredFbPages()) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
       renderFbPostPages();
     });
+    async function addPagesToGlobalBlacklist(items = [], reason = 'Đã lọc/xóa', fromAccount = '') {
+      if (!items.length) return;
+      try {
+        const res = await api('/api/poster/blocked-pages', {
+          method: 'POST',
+          body: JSON.stringify({
+            reason,
+            pages: items.map((p) => ({
+              pageUrl: p.pageUrl,
+              pageName: p.pageName || p.id || '',
+              reason: p.reason || reason,
+              fromAccount,
+            })),
+          }),
+        });
+        if ($('fbBlockedCount')) $('fbBlockedCount').textContent = res.total ?? 0;
+      } catch {}
+    }
+    async function openFbBlockedModal() {
+      $('fbBlockedModal').classList.add('open');
+      $('fbBlockedBody').innerHTML = `<div style="font-size:12px;color:var(--muted);padding:14px;text-align:center;">Đang tải...</div>`;
+      try {
+        const res = await api('/api/poster/blocked-pages');
+        renderFbBlockedList(res.blocked || []);
+      } catch (err) { toast(err.message, true); }
+    }
+    function renderFbBlockedList(list) {
+      if ($('fbBlockedCount')) $('fbBlockedCount').textContent = list.length;
+      if ($('fbBlkModalCount')) $('fbBlkModalCount').textContent = list.length;
+      const box = $('fbBlockedBody');
+      if (list.length === 0) {
+        box.innerHTML = `<div style="font-size:12px;color:#64748b;padding:18px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có Page nào trong danh sách chặn. Khi bạn xóa Page ở danh sách chọn đăng, tool sẽ tự lưu vào đây để cả VIA mới sau này cũng không đăng lại!</div>`;
+        return;
+      }
+      box.innerHTML = list.map((b) => `
+        <div style="display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;background:rgba(30,41,59,.55);border:1px solid var(--border);font-size:11.5px;">
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <b style="color:#f8fafc;">${esc(b.pageName || '(không tên)')}</b>
+              ${b.reason ? `<span class="badge b-err" style="font-size:9.5px;">${esc(b.reason)}</span>` : ''}
+              ${b.fromAccount ? `<small style="color:var(--muted);">từ ${esc(b.fromAccount)}</small>` : ''}
+            </div>
+            <div style="color:#94a3b8;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.pageUrl)}</div>
+          </div>
+          <button type="button" class="btn-sm" data-fbunblk="${esc(b.pageUrl)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;flex-shrink:0;">↺ Bỏ chặn</button>
+        </div>
+      `).join('');
+    }
+    $('btnFbBlockedList').addEventListener('click', openFbBlockedModal);
+    $('btnCloseFbBlocked').addEventListener('click', () => $('fbBlockedModal').classList.remove('open'));
+    $('fbBlockedModal').addEventListener('click', (e) => { if (e.target === $('fbBlockedModal')) $('fbBlockedModal').classList.remove('open'); });
+    $('fbBlockedBody').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-fbunblk]');
+      if (!btn) return;
+      try {
+        const res = await api(`/api/poster/blocked-pages?pageUrl=${encodeURIComponent(btn.dataset.fbunblk)}`, { method: 'DELETE' });
+        renderFbBlockedList(res.blocked || []);
+        toast('Đã bỏ chặn Page — bấm "Nạp Page từ Sheet" để lấy lại nếu cần!');
+      } catch (err) { toast(err.message, true); }
+    });
+    $('btnFbBlkClearAll').addEventListener('click', async () => {
+      if (!confirm('Bỏ chặn TẤT CẢ Page trong danh sách chặn toàn hệ thống?')) return;
+      try {
+        const res = await api('/api/poster/blocked-pages?all=1', { method: 'DELETE' });
+        renderFbBlockedList(res.blocked || []);
+        toast('Đã bỏ chặn toàn bộ Page!');
+      } catch (err) { toast(err.message, true); }
+    });
+    async function saveFbPagesKeep(accName, keepList, removedUrls = [], msg = '') {
+      const payload = keepList.map((p) => ({ id: p.id || '', pageUrl: p.pageUrl }));
+      const res = await api(`/api/poster/accounts/${encodeURIComponent(accName)}/pages`, {
+        method: 'POST',
+        body: JSON.stringify({ pages: payload }),
+      });
+      fbPostPagesByAcc[accName] = res.pages || [];
+      for (const u of removedUrls) fbCheckedPages.delete(`${accName}||${u}`);
+      const accObj = fbPostAccounts.find((a) => a.name === accName);
+      if (accObj) accObj.savedPagesCount = (res.pages || []).length;
+      renderFbPostAccounts();
+      renderFbViaTabs();
+      renderFbPostPages();
+      if (msg) toast(msg);
+    }
     $('btnFbPagesNone').addEventListener('click', () => {
       for (const pg of getFilteredFbPages()) fbCheckedPages.delete(`${fbCurrentPageAcc}||${pg.pageUrl}`);
       renderFbPostPages();
+    });
+    $('btnFbPagesDelChecked').addEventListener('click', async () => {
+      const via = fbCurrentPageAcc;
+      if (!via) return;
+      const all = fbPostPagesByAcc[via] || [];
+      const drop = all.filter((pg) => fbCheckedPages.has(`${via}||${pg.pageUrl}`));
+      if (drop.length === 0) return toast('Hãy tích chọn ít nhất 1 Page cần xóa!', true);
+      if (!confirm(`Xóa ${drop.length} Page đã tích khỏi danh sách chọn đăng của "${via}"?\n• Đồng thời đưa vào Danh sách chặn chung để VIA mới sau này KHÔNG đăng lại!\n(Không ảnh hưởng gì tới Page trên Facebook hay trên Google Sheet.)`)) return;
+      const dropSet = new Set(drop.map((p) => p.pageUrl));
+      const keep = all.filter((pg) => !dropSet.has(pg.pageUrl));
+      try {
+        await addPagesToGlobalBlacklist(drop.map((p) => ({ ...p, reason: 'Xóa thủ công' })), 'Xóa thủ công', via);
+        await saveFbPagesKeep(via, keep, [...dropSet], `🚫 Đã xóa & chặn chung ${drop.length} Page (còn ${keep.length} Page — VIA mới cũng tự bỏ qua).`);
+      } catch (err) { toast(err.message, true); }
+    });
+    $('btnFbPagesCleanDead').addEventListener('click', async () => {
+      const via = fbCurrentPageAcc;
+      if (!via) return;
+      const all = fbPostPagesByAcc[via] || [];
+      if (all.length === 0) return toast('Chưa có Page nào trong danh sách.', true);
+      const hasCheckData = all.some((p) => p.status || p.maxViews > 0);
+      if (!hasCheckData) {
+        return toast(`Chưa có dữ liệu Check Page cho "${via}" — hãy bấm 🔎 Check trước rồi mới lọc xóa Page Mất/0 view!`, true);
+      }
+      const isDead = (p) => p.status === 'missing' || p.status === 'error' || p.status === 'view_only';
+      const isNoView = (p) => (p.maxViews || 0) <= 0;
+      const deadList = all.filter(isDead);
+      const noViewOnly = all.filter((p) => !isDead(p) && isNoView(p));
+      const totalDrop = deadList.length + noViewOnly.length;
+      if (totalDrop === 0) {
+        return toast(`Không có Page Mất/Lỗi/View hay 0 view nào trong danh sách của "${via}"!`);
+      }
+      if (!confirm(`Dọn danh sách Page của "${via}"?\n\n• Page Mất / Lỗi / View: ${deadList.length}\n• Page 0 view (còn lại): ${noViewOnly.length}\n→ Tổng cộng xóa & CHẶN CHUNG: ${totalDrop} Page (còn lại ${all.length - totalDrop} Page khỏe).\n\nKhi thay VIA mới bấm "Nạp Page từ Sheet" cũng sẽ tự bỏ qua ${totalDrop} Page này!`)) return;
+      const dropItems = [
+        ...deadList.map((p) => ({ ...p, reason: p.status === 'missing' ? 'Mất quyền' : (p.status === 'view_only' ? 'Chỉ xem' : 'Lỗi Page') })),
+        ...noViewOnly.map((p) => ({ ...p, reason: '0 view' })),
+      ];
+      const dropSet = new Set(dropItems.map((p) => p.pageUrl));
+      const keep = all.filter((pg) => !dropSet.has(pg.pageUrl));
+      try {
+        await addPagesToGlobalBlacklist(dropItems, 'Mất/0 view', via);
+        await saveFbPagesKeep(via, keep, [...dropSet], `🧹 Đã xóa & chặn chung ${totalDrop} Page Mất/0 view — còn ${keep.length} Page khỏe (VIA mới cũng tự bỏ qua)!`);
+      } catch (err) { toast(err.message, true); }
     });
     $('btnFbVidsAll').addEventListener('click', () => {
       const st = getViaState(fbCurrentPageAcc);
@@ -6268,7 +6420,8 @@
         fbPostPagesByAcc[fbCurrentPageAcc] = res.pages || [];
         for (const pg of (res.pages || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
         renderFbPostPages();
-        toast(`Đã nạp ${res.count} Page từ Google Sheet của ${fbCurrentPageAcc}!`);
+        const skipNote = res.blockedSkipped > 0 ? ` (tự lọc bỏ ${res.blockedSkipped} Page trong Danh sách chặn)` : '';
+        toast(`Đã nạp ${res.count} Page từ Google Sheet của ${fbCurrentPageAcc}${skipNote}!`);
       } catch (err) { toast(err.message, true); }
       finally { $('btnFbImportSheetPages').disabled = false; }
     });
@@ -6457,6 +6610,20 @@
       const pvBtn = e.target.closest('[data-fbpgvids]');
       if (pvBtn) {
         openFbPageVideos(pvBtn.dataset.fbpgvids, pvBtn.dataset.fbpgacc || fbCurrentPageAcc, pvBtn.dataset.fbpgname || '');
+        return;
+      }
+      const pdBtn = e.target.closest('[data-fbpgdel]');
+      if (pdBtn) {
+        const acc = pdBtn.dataset.fbpgacc || fbCurrentPageAcc;
+        const url = pdBtn.dataset.fbpgdel;
+        const label = pdBtn.dataset.fbpgname || url;
+        const all = fbPostPagesByAcc[acc] || [];
+        const targetPg = all.find((pg) => pg.pageUrl === url);
+        const keep = all.filter((pg) => pg.pageUrl !== url);
+        try {
+          await addPagesToGlobalBlacklist([{ pageUrl: url, pageName: targetPg?.pageName || label, reason: 'Xóa thủ công' }], 'Xóa thủ công', acc);
+          await saveFbPagesKeep(acc, keep, [url], `🚫 Đã xóa & chặn chung "${label}" (VIA mới cũng tự bỏ qua — còn ${keep.length} Page).`);
+        } catch (err) { toast(err.message, true); }
         return;
       }
       // Clicking a VIA card switches the independent workspace to that VIA
@@ -6835,14 +7002,15 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <b style="color:#f8fafc;">${esc(h.title)}</b>
               ${h.presetName ? `<span class="badge b-idle" style="font-size:9.5px;">${esc(h.presetName)}</span>` : ''}
-              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : (h.status === 'sheet_done' ? 'b-run' : 'b-warn')}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : (h.status === 'sheet_done' ? 'Đã đăng từ Sheet' : 'Đã lưu CSV')}</span>
+              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : (h.status === 'sheet_done' ? 'b-run' : 'b-warn')}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : (h.status === 'sheet_done' ? 'Đã đăng từ Sheet' : 'Đã lưu CSV')}${h.repeatCount > 1 ? ` ×${h.repeatCount}` : ''}</span>
               <small style="color:var(--muted);">${esc(h.postedAt ? new Date(h.postedAt).toLocaleString('vi-VN') : '')}</small>
             </div>
             <div style="color:#cbd5e1;margin-top:3px;max-height:34px;overflow:hidden;line-height:1.35;">${esc((h.caption || '').slice(0, 160))}</div>
             <div style="color:#60a5fa;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${h.chapUrl ? `Chap 1: ${esc(h.chapUrl)}` : '<span style="color:#64748b;">Chưa có Link Chap 1</span>'}</div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
               ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvplay="${i}" style="padding:3px 8px;font-size:10.5px;">▶ Xem</button>` : '<span class="badge b-err" style="font-size:9.5px;">Mất file video</span>'}
-              ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;">🔁 Đăng lại (giữ nguyên thông tin)</button>` : ''}
+              ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepostnow="${i}" style="padding:3px 9px;font-size:10.5px;" title="Mở Chrome đăng lại ngay 1 video này (giữ nguyên Video + Caption + Link Chap 1, bỏ qua giới hạn giờ nghỉ)">🚀 Đăng lại ngay</button>` : ''}
+              ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(99,102,241,.55);color:#c7d2fe;" title="Chỉ thêm lên đầu Bảng phân phối để chạy chung với các bài khác">➕ Thêm vào bảng</button>` : ''}
               ${h.itemId ? `<button type="button" class="btn-sm" data-fbpvclone="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(139,92,246,.55);color:#ddd6fe;">🎨 Nhân bản Preset</button>` : ''}
               ${h.source === 'sheet' ? '' : `<button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>`}
             </div>
@@ -6931,12 +7099,74 @@
         }
         return;
       }
+      const repNow = e.target.closest('[data-fbpvrepostnow]');
+      if (repNow) {
+        const h = fbPvHistory[Number(repNow.dataset.fbpvrepostnow)];
+        if (!h) return;
+        const targetAcc = h.account || fbPvAccount || fbCurrentPageAcc;
+        const row = {
+          account: targetAcc,
+          id: h.pageId || 'REPOST1',
+          pageUrl: fbPvPageUrl || h.pageUrl,
+          videoPath: h.videoPath,
+          videoName: h.title || 'video.mp4',
+          caption: h.caption || '',
+          chapUrl: h.chapUrl || '',
+          itemId: h.itemId || '',
+        };
+        const accObj = fbPostAccounts.find((a) => a.name === targetAcc);
+        if (accObj && accObj.running) {
+          if (confirm(`"${targetAcc}" hiện đang chạy bài khác nên chưa mở thêm Chrome đăng ngay được.\n\n• Bấm OK: Thêm video này lên ĐẦU Bảng phân phối để chạy lượt kế tiếp.\n• Bấm Hủy: Đóng lại để bạn dừng "${targetAcc}" rồi bấm Đăng lại ngay.`)) {
+            fbAssignments.unshift(row);
+            fbAssignViewMode = 'current';
+            fbAssignStatusFilter = 'all';
+            renderFbAssignments();
+            $('fbPageVidModal').classList.remove('open');
+            $('fbPcModal').classList.remove('open');
+            $('fbPostAssignBody')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            toast(`Đã thêm lên ĐẦU bảng phân phối cho ${targetAcc}!`);
+          }
+          return;
+        }
+        repNow.disabled = true;
+        repNow.textContent = '⏳ Đang gửi...';
+        try {
+          const res = await api('/api/poster/dispatch', {
+            method: 'POST',
+            body: JSON.stringify({
+              assignments: [row],
+              startNow: true,
+              testOne: true,
+              minHoursBetweenPosts: 0,
+              markQueued: false,
+            }),
+          });
+          const r0 = (res.results || [])[0];
+          if (r0 && r0.ok === false) {
+            throw new Error(r0.error || 'Không chạy được đăng lại.');
+          }
+          if (r0 && r0.startError) {
+            throw new Error(r0.startError);
+          }
+          $('fbPageVidModal').classList.remove('open');
+          $('fbPcModal').classList.remove('open');
+          $('fbPostLogBox')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          toast(`🚀 Đang đăng lại ngay "${h.title || 'video'}" qua ${targetAcc}! Xem tiến độ ở Nhật ký đăng FB bên dưới.`);
+          refreshFbDispatchStatusesSoon();
+        } catch (err) {
+          toast(err.message, true);
+          repNow.disabled = false;
+          repNow.textContent = '🚀 Đăng lại ngay';
+        }
+        return;
+      }
       const rep = e.target.closest('[data-fbpvrepost]');
       if (rep) {
         const h = fbPvHistory[Number(rep.dataset.fbpvrepost)];
         if (!h) return;
-        fbAssignments.push({
-          account: h.account || fbPvAccount || fbCurrentPageAcc,
+        const targetAcc = h.account || fbPvAccount || fbCurrentPageAcc;
+        fbAssignments.unshift({
+          account: targetAcc,
           id: h.pageId || `R${fbAssignments.length + 1}`,
           pageUrl: fbPvPageUrl || h.pageUrl,
           videoPath: h.videoPath,
@@ -6945,10 +7175,13 @@
           chapUrl: h.chapUrl || '',
           itemId: h.itemId || '',
         });
+        fbAssignViewMode = 'current';
+        fbAssignStatusFilter = 'all';
         renderFbAssignments();
         $('fbPageVidModal').classList.remove('open');
         $('fbPcModal').classList.remove('open');
-        toast('Đã đưa video vào Bảng phân phối (giữ nguyên Video + Caption + Link Chap 1)!');
+        $('fbPostAssignBody')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        toast(`Đã thêm lên ĐẦU Bảng phân phối cho ${targetAcc}!`);
         return;
       }
       const cl = e.target.closest('[data-fbpvclone]');

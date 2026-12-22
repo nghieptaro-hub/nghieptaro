@@ -1,6 +1,6 @@
 {
-    "version":  "1.3.6",
-    "note":  "Them nut \u0027🧹 Xoa\u0027 tren tung the nick VIA de xoa sach toan bo du lieu (Chrome profile, cookies, dang nhap, tien ich, danh sach Page, Bao cao Check Page, tien do Sheet, file hang cho, lich su dang) de dang nhap nick moi sach se tu dau.",
+    "version":  "1.4.0",
+    "note":  "Them Danh sach Page chan toan he thong (blocked_pages.json): khi xoa bat ky Page nao (le / da tich / Mat-0 view), tool tu dong luu chan chung cho TAT CA VIA (ke ca VIA moi thay the sau nay khi VIA cu die). Tu loc bo khi Nap Page tu Sheet, khoa an toan khi Dispatch, va co nut \u0027🚫 Chan (N)\u0027 de xem/bo chan bat cu luc nao.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
