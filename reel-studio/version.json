@@ -13,6 +13,6 @@
                   "Start_ReelStudio.bat",
                   "fb-reel-poster/post_reels.mjs"
               ],
-    "version":  "1.1.2",
-    "note":  "Xoa Metadata sau khi tai, nhan ban Preset giu nguyen Caption \u0026 Link Chap 1, loc chat Ket qua \u0026 Xuat file, sua timeout 30s TTC Studio, mac dinh tich du 3 o Auto Pipeline, tu dong dong trinh duyet sau khi dang nhap FB/TTC (khong can F5), check video da dang \u0026 dang lai 1 click cho tung Page, bo loc/sap xep Page (Con/Reach/Du 6h), chong trung Page, chia khac Preset, luu bang phan phoi khi F5, Check nhieu VIA \u0026 Xoa VIA."
+    "version":  "1.1.3",
+    "note":  "Sua loi JSON Unexpected token BOM khi mo Login/Check/Dang bai FB tren may nhan vien (post_reels.mjs, fb_poster_bridge.mjs, server.mjs)."
 }

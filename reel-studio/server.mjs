@@ -551,7 +551,7 @@ const activeJobs = new Map(); // jobId -> { cancelled, children: Set<ChildProces
 
 function loadJson(file, fallback) {
   if (!fs.existsSync(file)) return fallback;
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; }
 }
 
 function saveJson(file, data) {

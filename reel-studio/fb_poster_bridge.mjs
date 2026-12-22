@@ -30,7 +30,7 @@ export function isPosterAvailable() {
 export function loadPosterAccounts() {
   if (!fs.existsSync(ACCOUNTS_FILE)) return [];
   try {
-    const raw = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'));
+    const raw = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8').replace(/^\uFEFF/, ''));
     return Array.isArray(raw) ? raw : [];
   } catch {
     return [];
@@ -83,9 +83,13 @@ function maskProxy(raw) {
   }
 }
 
+function readJsonBomSafe(file, fallback) {
+  if (!fs.existsSync(file)) return fallback;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; }
+}
+
 function loadPagesStore() {
-  if (!fs.existsSync(PAGES_STORE_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(PAGES_STORE_FILE, 'utf8')) || {}; } catch { return {}; }
+  return readJsonBomSafe(PAGES_STORE_FILE, {}) || {};
 }
 
 function savePagesStore(obj) {
@@ -93,8 +97,7 @@ function savePagesStore(obj) {
 }
 
 export function loadLastBatches() {
-  if (!fs.existsSync(LAST_BATCH_FILE)) return {};
-  try { return JSON.parse(fs.readFileSync(LAST_BATCH_FILE, 'utf8')) || {}; } catch { return {}; }
+  return readJsonBomSafe(LAST_BATCH_FILE, {}) || {};
 }
 
 function saveLastBatches(obj) {
@@ -439,13 +442,8 @@ function normPageKey(u) {
 }
 
 export function loadPostedHistory() {
-  if (!fs.existsSync(POSTED_HISTORY_FILE)) return [];
-  try {
-    const raw = JSON.parse(fs.readFileSync(POSTED_HISTORY_FILE, 'utf8'));
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
+  const raw = readJsonBomSafe(POSTED_HISTORY_FILE, []);
+  return Array.isArray(raw) ? raw : [];
 }
 
 function savePostedHistory(list) {
