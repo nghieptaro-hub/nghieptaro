@@ -127,7 +127,11 @@ export async function openFbLogin({
 const META_HOST_RE = /(^|\.)(facebook\.com|fb\.com|fb\.watch|fbsbx\.com|fbcdn\.net|instagram\.com|messenger\.com|whatsapp\.com|meta\.com|threads\.net)$/i;
 
 export function decodeFacebookRedirect(rawHref) {
-  let s = String(rawHref || '').trim().replace(/&amp;/gi, '&').replace(/[.,;:!?]+$/, '');
+  let s = String(rawHref || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
+    .trim()
+    .replace(/&amp;/gi, '&')
+    .replace(/[.,;:!?]+$/, '');
   if (!/^https?:\/\//i.test(s)) return '';
   for (let depth = 0; depth < 3; depth++) {
     try {
@@ -152,6 +156,13 @@ export function decodeFacebookRedirect(rawHref) {
       }
       return s;
     } catch {
+      const m = s.match(/[?&]u=(https?(?::\/\/|%3a%2f%2f)[^&#\s]+)/i);
+      if (m) {
+        try {
+          s = decodeURIComponent(m[1]).trim().replace(/[.,;:!?]+$/, '');
+          continue;
+        } catch {}
+      }
       return '';
     }
   }
@@ -205,8 +216,9 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       .trim();
 
     const metaHost = /(^|\.)(facebook\.com|fb\.com|fb\.watch|fbsbx\.com|fbcdn\.net|instagram\.com|messenger\.com|whatsapp\.com|meta\.com|threads\.net)$/i;
+    const stripZw = (s) => String(s || '').replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '');
     const decodeFb = (raw) => {
-      let s = String(raw || '').trim().replace(/&amp;/gi, '&').replace(/[.,;:!?]+$/, '');
+      let s = stripZw(raw).trim().replace(/&amp;/gi, '&').replace(/[.,;:!?]+$/, '');
       if (!/^https?:\/\//i.test(s)) return '';
       for (let depth = 0; depth < 3; depth++) {
         try {
@@ -231,6 +243,13 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
           }
           return s;
         } catch {
+          const m = s.match(/[?&]u=(https?(?::\/\/|%3a%2f%2f)[^&#\s]+)/i);
+          if (m) {
+            try {
+              s = decodeURIComponent(m[1]).trim().replace(/[.,;:!?]+$/, '');
+              continue;
+            } catch {}
+          }
           return '';
         }
       }
@@ -247,6 +266,37 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
         return '';
       }
     };
+    // Rejoin URLs that Facebook visually wraps across multiple lines inside narrow comment boxes
+    // e.g. "https://l.facebook.com/l.php?\nu=https://example.com/\nblog/part-2"
+    const rejoinWrappedUrls = (rawText) => {
+      const lines = stripZw(rawText).replace(/\r\n/g, '\n').split('\n').map((l) => l.trim());
+      const out = [];
+      const urlChunkRe = /^[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+$/;
+      let inUrl = false;
+      for (const line of lines) {
+        if (!line) { inUrl = false; out.push(''); continue; }
+        const prev = out.length > 0 ? out[out.length - 1] : '';
+        const prevEndsOpen = /[?&=/._%-]$/.test(prev);
+        const isUrlCont = inUrl && urlChunkRe.test(line) && (prevEndsOpen || /^u=https?:/i.test(line));
+        if (isUrlCont) {
+          out[out.length - 1] = prev + line;
+          continue;
+        }
+        out.push(line);
+        inUrl = /https?:\/\/\S*$/i.test(line);
+      }
+      return out.join('\n');
+    };
+    const collectUrlsFromText = (rawText, dest) => {
+      const sources = [stripZw(rawText), rejoinWrappedUrls(rawText)];
+      for (const src of sources) {
+        const rawMatches = src.match(/https?:\/\/[^\s"'<>)]+/gi) || [];
+        for (const rm of rawMatches) {
+          const ext = isExt(rm);
+          if (ext && !dest.includes(ext)) dest.push(ext);
+        }
+      }
+    };
 
     // Infer page author from page metadata if caller didn't know
     let inferredAuthor = authorNorm || '';
@@ -257,17 +307,24 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
     }
 
     const candidates = [];
-    const articles = [...document.querySelectorAll('div[role="article"]')];
+    const seenEls = new Set();
+    const articles = [];
+    for (const el of document.querySelectorAll('div[role="article"], [aria-label^="Bình luận của" i], [aria-label^="Comment by" i], [aria-label^="Phản hồi của" i], [aria-label^="Reply by" i]')) {
+      if (!seenEls.has(el)) {
+        seenEls.add(el);
+        articles.push(el);
+      }
+    }
 
     for (let i = 0; i < articles.length; i++) {
       const art = articles[i];
-      const text = (art.innerText || '').trim();
+      const text = stripZw(art.innerText || '').trim();
       if (!text) continue;
 
       const ariaLabel = (art.getAttribute('aria-label') || '').trim();
       // Identify comment author (first meaningful link/span at top of article)
       let commentAuthor = '';
-      const mAria = ariaLabel.match(/^(?:Comment by|Bình luận của|Reply by|Phản hồi của)\s+(.+?)(?:\s+\d+\s+(?:minute|hour|day|week|month|year|phút|giờ|ngày|tuần|tháng|năm|second|giây)|$)/i);
+      const mAria = ariaLabel.match(/^(?:Comment by|Bình luận của|Reply by|Phản hồi của)\s+(.+?)(?:\s+(?:\d+\s+(?:minute|hour|day|week|month|year|phút|giờ|ngày|tuần|tháng|năm|second|giây)|vừa xong|just now)|$)/i);
       if (mAria && mAria[1]) {
         commentAuthor = mAria[1].trim();
       }
@@ -277,9 +334,9 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       }
 
       const commentAuthorNorm = norm(commentAuthor);
-      const hasAuthorBadge = /\b(author|tác giả|creator|người sáng tạo|admin|quản trị viên)\b/i.test(
-        text.split(/\r?\n/).slice(0, 4).join(' ')
-      );
+      // Normalize diacritics BEFORE boundary check because JS \b breaks on Vietnamese chars like "ả" in "Tác giả"!
+      const headerNorm = norm(text.split(/\r?\n/).slice(0, 4).join(' '));
+      const hasAuthorBadge = /(^|\s)(author|tac gia|creator|nguoi sang tao|admin|quan tri vien)(\s|$)/.test(headerNorm);
       const matchesName = Boolean(
         inferredAuthor &&
         commentAuthorNorm &&
@@ -290,16 +347,31 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       const isAuthorComment = hasAuthorBadge || matchesName;
 
       const urls = [];
-      for (const a of art.querySelectorAll('a[href]')) {
-        const ext = isExt(a.getAttribute('href') || a.href || '');
-        if (ext && !urls.includes(ext)) urls.push(ext);
+      for (const a of art.querySelectorAll('a[href], a[data-lynx-uri]')) {
+        for (const rawAttr of [a.getAttribute('data-lynx-uri'), a.getAttribute('href'), a.href]) {
+          if (!rawAttr) continue;
+          const ext = isExt(rawAttr);
+          if (ext && !urls.includes(ext)) urls.push(ext);
+        }
       }
-      const rawMatches = text.match(/https?:\/\/[^\s"'<>)]+/gi) || [];
-      for (const rm of rawMatches) {
-        const ext = isExt(rm);
-        if (ext && !urls.includes(ext)) urls.push(ext);
+      collectUrlsFromText(text, urls);
+      // Also inspect individual text nodes/blocks (textContent avoids visual line-break splits!)
+      for (const node of art.querySelectorAll('div[dir="auto"], span[dir="auto"]')) {
+        const tc = stripZw(node.textContent || '');
+        if (/https?:\/\//i.test(tc)) collectUrlsFromText(tc, urls);
       }
       if (urls.length === 0) continue;
+
+      // Prefer URLs with a real article path over bare truncated hostnames
+      urls.sort((a, b) => {
+        const pathScore = (u) => {
+          try {
+            const p = new URL(u);
+            return (p.pathname.length > 1 ? 10 : 0) + (p.pathname.split('/').filter(Boolean).length >= 2 ? 5 : 0);
+          } catch { return 0; }
+        };
+        return pathScore(b) - pathScore(a) || b.length - a.length;
+      });
 
       candidates.push({
         index: i,

@@ -1032,12 +1032,10 @@
                 <div class="pl-opt-box">
                   <span>📖 Giới hạn chap</span>
                   <select id="plMaxChapters">
-                    <option value="0" selected>Cào hết</option>
-                    <option value="3">3 chương</option>
-                    <option value="5">5 chương</option>
+                    <option value="20" selected>Tối đa 20 chương</option>
                     <option value="10">10 chương</option>
-                    <option value="20">20 chương</option>
-                    <option value="50">50 chương</option>
+                    <option value="5">5 chương</option>
+                    <option value="3">3 chương</option>
                   </select>
                 </div>
                 <div class="pl-opt-box">
@@ -4523,7 +4521,7 @@
         const inp = $('activeJobCard').querySelector(`.pl-src-inp[data-plidx="${idx}"]`);
         const sourceUrl = inp ? inp.value.trim() : '';
         if (!sourceUrl) return toast('Hãy dán link truyện nguồn vào cột 2 trước!', true);
-        const maxCh = Number($('plMaxChapters').value || 2) || 20;
+        const maxCh = Math.max(1, Math.min(20, Number($('plMaxChapters').value || 20) || 20));
         ttcBtn.disabled = true; ttcBtn.textContent = '⏳ Đang mở TTC Studio...';
         try {
           const res = await api(`/api/jobs/${encodeURIComponent(jid)}/reels/${idx}/publish-ttc`, {
@@ -4562,7 +4560,7 @@
         try {
           const res = await api(`/api/jobs/${encodeURIComponent(jid)}/reels/${idx}/scrape`, {
             method: 'POST',
-            body: JSON.stringify({ sourceUrl, maxChapters: Number($('plMaxChapters').value || 0) }),
+            body: JSON.stringify({ sourceUrl, maxChapters: Math.max(1, Math.min(20, Number($('plMaxChapters').value || 20) || 20)) }),
           });
           toast(`Đã cào xong "${res.scraped?.title}" (${res.scraped?.chapterCount} chương)!`);
         } catch (err) {
@@ -4622,7 +4620,7 @@
             autoCommentLink: $('plAutoComment').checked,
             autoPublishTtc: $('plAutoTtc').checked,
             pauseForReview: $('plPauseReview').checked,
-            maxChapters: Number($('plMaxChapters').value || 0),
+            maxChapters: Math.max(1, Math.min(20, Number($('plMaxChapters').value || 20) || 20)),
             targetProject: $('plTargetProject').value || '',
           }),
         });

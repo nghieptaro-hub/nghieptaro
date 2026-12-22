@@ -1,6 +1,6 @@
 {
-    "version":  "1.2.8",
-    "note":  "Tu dong nap cac chuong da cao san qua \u0027+ Write Article\u0027 (Save as Draft -\u003e Publish -\u003e Chapter Links) khi TTC Studio Import URL tra ve \u00270 draft(s) created, N failed\u0027 (co chong trung tieu de); loc bo nhieu \u0027No categories yet\u0027; mo rong hien thi loi TTC len 600 ky tu.",
+    "version":  "1.3.0",
+    "note":  "Gioi han cung toi da 20 chapter cho MOI link bao/truyen o tat ca cac buoc (cao truyen, TreeIQ, TTC Studio Import, Write Article fallback, va dropdown mac dinh \u0027Toi da 20 chuong\u0027) de tranh loi khi bai co tren 20 chapter.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
