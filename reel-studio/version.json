@@ -1,6 +1,6 @@
 {
-    "version":  "1.4.1",
-    "note":  "Sua 2 loi tren TTC Studio Chapter Links: (1) tang thoi gian cho sau khi Publish (4.5s voi bai \u003e=5 chuong) va tu dong thu tao Preview \u0026 noi chuong lai 1 lan neu TTC bao SERIES_APPLY_SOURCE_CHANGED; (2) sua regex lay Link Chap 1 khong con nhan nham chapter-10 / chapter-11.",
+    "version":  "1.4.5",
+    "note":  "Tu dong dang nhap lai TTC Studio bang Email/Mat khau CMS da luu khi phien bi vang (dau luot, giua Import, giua Apply navigation — khong ghi log mat khau, tu dung neu co CAPTCHA/2FA). Them nut \u0027⚡ Dang nhap tu dong (Email/MK)\u0027 trong Cai dat -\u003e Cau hinh CMS.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

@@ -337,10 +337,16 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
   await sleep(1000);
 
   log(`Đang đính kèm video: ${path.basename(videoPath)}`);
-  // Prefer direct file input inside scope if available, otherwise click Photo/video button
-  const fileInput = scope.locator('input[type="file"]').first();
-  if ((await fileInput.count()) > 0) {
-    await fileInput.setInputFiles(videoPath);
+  // Prefer a video-accepting file input so we NEVER attach an .mp4 into an image/avatar input!
+  const videoFileInput = scope.locator('input[type="file"][accept*="video" i]').first();
+  const anyFileInput = scope.locator('input[type="file"]').first();
+  const globalVideoInput = page.locator('input[type="file"][accept*="video" i]').first();
+  if ((await videoFileInput.count()) > 0) {
+    await videoFileInput.setInputFiles(videoPath);
+  } else if ((await anyFileInput.count()) > 0) {
+    await anyFileInput.setInputFiles(videoPath);
+  } else if ((await globalVideoInput.count()) > 0) {
+    await globalVideoInput.setInputFiles(videoPath);
   } else {
     const mediaBtn = scope.locator(
       '[aria-label*="Photo/video" i], [aria-label*="Ảnh/video" i], [aria-label*="Add photo" i], [role="button"]:has-text("Photo/video"), [role="button"]:has-text("Add photos or videos"), [role="button"]:has-text("Thêm ảnh hoặc video")'
@@ -352,57 +358,97 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
     await chooser.setFiles(videoPath);
   }
 
-  // Wait for upload progress to hit 100% (Flow A: Create post dialog)
-  // OR automatic redirect / ready state on full-page "Create reel" / "Create post" composer (Flow B/C).
-  log('Đang chờ video tải lên 100%...');
+  // Wait for REAL proof that the video finished uploading before allowing caption/post!
+  // NEVER return without confirming video attachment (prevents text-only posts!).
+  log('Đang chờ video đính kèm & tải lên 100%...');
   const deadline = Date.now() + 180000; // 3 minutes max
+  let videoConfirmed = false;
+  const baseNameLower = path.basename(videoPath).toLowerCase();
 
   while (Date.now() < deadline) {
-    // Check Flow B/C: full-page "Create reel" or "Create post" composer
-    const fpHeading = page.getByText(/^(Create reel|Tạo thước phim|Create post|Tạo bài viết)$/i).first();
-    const describeBox = page.locator(
-      '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
-    ).first();
-    const directPostBtn = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i }).first();
-    const inDialog = await dialog.isVisible().catch(() => false);
-    if (
-      !inDialog
-      && (await fpHeading.isVisible().catch(() => false))
-      && (await describeBox.isVisible().catch(() => false))
-    ) {
-      const postReady = (await directPostBtn.isVisible().catch(() => false))
-        && !(await directPostBtn.isDisabled().catch(() => true));
-      const mediaUploaded = await page.getByText(/Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish/i).first().isVisible().catch(() => false);
-      if (postReady || mediaUploaded) {
-        log(`Phát hiện giao diện toàn màn hình (${mode === 'create-reel' ? 'Flow B/C' : 'Flow B'}) — video đã sẵn sàng.`);
-        mode = 'create-reel';
-        scope = page;
-        await sleep(1000);
-        break;
+    const check = await page.evaluate((bName) => {
+      const dlg = [...document.querySelectorAll('[role="dialog"]')].find((d) => /Create post|Tạo bài viết/i.test(d.innerText || '')) || null;
+      const root = dlg || document.body;
+      const txt = root?.innerText || '';
+      const hasPctUploading = /\b\d{1,2}%\b/.test(txt) && !/\b100%\b/.test(txt);
+      const hasUploadingText = /\b(uploading|đang tải lên|processing video|đang xử lý video)\b/i.test(txt);
+      const has100 = /\b100%\b/.test(txt);
+      const hasMediaBadge = /Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish|Remove video|Xóa video|Edit video|Chỉnh sửa video|Replace video|Thay thế video/i.test(txt);
+      const hasFileName = bName.length >= 6 && txt.toLowerCase().includes(bName);
+      const vids = [...(root?.querySelectorAll('video') || [])];
+      const hasVideoEl = vids.some((v) => {
+        const r = v.getBoundingClientRect();
+        return r.width >= 30 || r.height >= 30 || Boolean(v.currentSrc || v.src || v.readyState >= 1);
+      });
+      const hasImgOnlyErr = /can't upload|cannot upload|không thể tải lên|file is too large|tệp quá lớn|unsupported format/i.test(txt);
+      return {
+        inDialog: Boolean(dlg),
+        hasPctUploading,
+        hasUploadingText,
+        has100,
+        hasMediaBadge,
+        hasFileName,
+        hasVideoEl,
+        hasImgOnlyErr,
+      };
+    }, baseNameLower).catch(() => ({
+      inDialog: false, hasPctUploading: false, hasUploadingText: false, has100: false,
+      hasMediaBadge: false, hasFileName: false, hasVideoEl: false, hasImgOnlyErr: false,
+    }));
+
+    if (check.hasImgOnlyErr) {
+      throw new Error(`Facebook báo lỗi tải video "${path.basename(videoPath)}" — đã hủy đăng để tránh đăng mỗi chữ.`);
+    }
+
+    // Flow B/C: full-page "Create reel" / "Create post" composer
+    if (!check.inDialog) {
+      const fpHeading = page.getByText(/^(Create reel|Tạo thước phim|Create post|Tạo bài viết)$/i).first();
+      const describeBox = page.locator(
+        '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
+      ).first();
+      if ((await fpHeading.isVisible().catch(() => false)) && (await describeBox.isVisible().catch(() => false))) {
+        const reallyHasVideo = check.hasMediaBadge || check.hasVideoEl || check.has100 || check.hasFileName;
+        if (reallyHasVideo && !check.hasPctUploading && !check.hasUploadingText) {
+          log(`✅ Đã xác nhận video đính kèm sẵn sàng (Flow B/C: ${check.hasMediaBadge ? 'Uploaded media' : (check.hasVideoEl ? 'video preview' : '100%')}).`);
+          mode = 'create-reel';
+          scope = page;
+          videoConfirmed = true;
+          await sleep(1200);
+          break;
+        }
       }
     }
 
-    // Check Flow A: Create post modal dialog
-    if (inDialog) {
-      const reached100 = await dialog.locator('text=/\\b100%\\b/').first().isVisible().catch(() => false);
+    // Flow A: Create post modal dialog
+    if (check.inDialog) {
       const nextBtn = dialog.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
       const nextEnabled = (await nextBtn.isVisible().catch(() => false))
         && !(await nextBtn.isDisabled().catch(() => true));
 
-      if (reached100 && nextEnabled) {
-        log('Video đã tải lên 100% (Flow A: Create post).');
+      if (check.has100 && nextEnabled && (check.hasVideoEl || check.hasMediaBadge)) {
+        log('✅ Video đã tải lên 100% (Flow A: Create post).');
+        videoConfirmed = true;
         break;
       }
-      const stillUploading = await dialog.locator('text=/\\b\\d{1,2}%\\b/').first().isVisible().catch(() => false);
-      if (!stillUploading && nextEnabled && (await dialog.locator('video').count()) > 0) {
+      if (!check.hasPctUploading && !check.hasUploadingText && nextEnabled && (check.hasVideoEl || check.hasMediaBadge || check.hasFileName)) {
         await sleep(3000);
-        break;
+        // Double-check video element is still present
+        const stillHasVid = await dialog.locator('video').count().catch(() => 0);
+        if (stillHasVid > 0 || check.hasMediaBadge) {
+          log('✅ Đã xác nhận video sẵn sàng (Flow A).');
+          videoConfirmed = true;
+          break;
+        }
       }
     }
     await sleep(2000);
   }
 
-  return { mode, scope };
+  if (!videoConfirmed) {
+    throw new Error(`Không xác nhận được video "${path.basename(videoPath)}" đã đính kèm/tải lên 100% sau 180s — đã HỦY đăng để tránh đăng mỗi chữ không có video!`);
+  }
+
+  return { mode, scope, videoConfirmed: true };
 }
 
 async function pasteCaption(page, composer, caption) {
@@ -431,12 +477,26 @@ async function pasteCaption(page, composer, caption) {
 async function submitReelPost(page, composer) {
   const postBtnLocator = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i }).first();
 
+  // Final safety check right before posting: never publish a text-only post if Facebook dropped the video!
+  const verifyVideoStillAttached = async () => page.evaluate(() => {
+    const txt = document.body?.innerText || '';
+    const hasVideoEl = [...document.querySelectorAll('video')].some((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width >= 30 || r.height >= 30 || Boolean(v.currentSrc || v.src || v.readyState >= 1);
+    });
+    const hasMediaMarker = /Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish|Reel settings|Cài đặt thước phim|Edit reel|Chỉnh sửa thước phim|Remove video|Xóa video/i.test(txt);
+    return hasVideoEl || hasMediaMarker;
+  }).catch(() => true);
+
   if (composer.mode === 'create-reel') {
     log('Giao diện Create reel — chờ nút Post sẵn sàng...');
     await postBtnLocator.waitFor({ state: 'visible', timeout: 30000 });
     for (let i = 0; i < 60; i++) {
       if (!(await postBtnLocator.isDisabled().catch(() => true))) break;
       await sleep(1000);
+    }
+    if (!(await verifyVideoStillAttached())) {
+      throw new Error('Không thấy video trong giao diện đăng ngay trước khi bấm Post — đã HỦY để tránh đăng mỗi chữ!');
     }
     log('Bấm Post để đăng Reel...');
     await postBtnLocator.click();
@@ -480,6 +540,9 @@ async function submitReelPost(page, composer) {
     if (!postBtnReady) {
       await postBtnLocator.waitFor({ state: 'visible', timeout: 10000 });
     }
+    if (!(await verifyVideoStillAttached())) {
+      throw new Error('Không thấy video trong giao diện Reel settings ngay trước khi bấm Post — đã HỦY để tránh đăng mỗi chữ!');
+    }
 
     log('Bấm Post để đăng Reel...');
     await postBtnLocator.click();
@@ -509,7 +572,7 @@ async function findNotificationsBell(page) {
 
 function getReadyReelNotifItems(scope) {
   return scope.locator('a[href], [role="link"]').filter({
-    hasText: /Your reel is ready to view|ready to view|Thước phim của bạn đã sẵn sàng/i,
+    hasText: /Your reel is ready to view|ready to view|Your video is ready|Thước phim của bạn đã sẵn sàng|Video của bạn đã sẵn sàng|đã sẵn sàng để xem/i,
   }).or(scope.locator('a[href*="fb_shorts_video_processed"]'));
 }
 
@@ -602,18 +665,82 @@ async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
   return false;
 }
 
-async function commentChapLink(page, chapUrl) {
+async function commentChapLink(page, chapUrl, rowNum = '') {
   if (!chapUrl) {
     log('Dòng này không có link Chap, bỏ qua bước bình luận.');
     return false;
   }
 
-  // Wait for Post insights / reel comment box
-  const commentBox = page.locator(
-    '[contenteditable="true"][role="textbox"][aria-label*="Comment" i], [contenteditable="true"][role="textbox"][aria-label*="Bình luận" i], [contenteditable="true"][role="textbox"]'
-  ).first();
+  const findVisibleCommentBox = async () => {
+    const selectors = [
+      '[contenteditable="true"][role="textbox"][aria-label*="Comment" i]',
+      '[contenteditable="true"][role="textbox"][aria-label*="Bình luận" i]',
+      '[contenteditable="true"][role="textbox"][aria-label*="Write a comment" i]',
+      '[contenteditable="true"][role="textbox"][aria-label*="Viết bình luận" i]',
+    ];
+    for (const sel of selectors) {
+      const el = page.locator(sel).last();
+      if (await el.isVisible().catch(() => false)) return el;
+    }
+    const generic = page.locator('[contenteditable="true"][role="textbox"]').last();
+    if (await generic.isVisible().catch(() => false)) return generic;
+    return null;
+  };
 
-  await commentBox.waitFor({ state: 'visible', timeout: 30000 });
+  let commentBox = await findVisibleCommentBox();
+  // On some Reel layouts the comments panel is collapsed until clicking the Comment button
+  if (!commentBox) {
+    const openCmtBtn = page.locator(
+      '[role="button"][aria-label*="Comment" i], [role="button"][aria-label*="Bình luận" i], button[aria-label*="Comment" i], button[aria-label*="Bình luận" i]'
+    ).first();
+    if (await openCmtBtn.isVisible().catch(() => false)) {
+      log('Mở khung bình luận của Reel...');
+      await openCmtBtn.click().catch(() => {});
+      await sleep(2200);
+      commentBox = await findVisibleCommentBox();
+    }
+  }
+  if (!commentBox) {
+    // Wait up to 25s for Facebook to finish mounting the comment box
+    const fallbackSel = page.locator(
+      '[contenteditable="true"][role="textbox"][aria-label*="Comment" i], [contenteditable="true"][role="textbox"][aria-label*="Bình luận" i], [contenteditable="true"][role="textbox"]'
+    ).last();
+    await fallbackSel.waitFor({ state: 'visible', timeout: 25000 });
+    commentBox = fallbackSel;
+  }
+
+  const escapedPrefix = chapUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 28);
+  const checkPostedOutsideBox = async () => page.evaluate(({ needle }) => {
+    const boxes = [...document.querySelectorAll('[contenteditable="true"][role="textbox"]')];
+    const boxHasUrl = boxes.some((b) => (b.textContent || '').toLowerCase().includes(needle));
+    // Check visible comment articles / text outside editable boxes
+    const arts = [...document.querySelectorAll('div[role="article"], [aria-label*="Comment by" i], [aria-label*="Bình luận của" i]')];
+    const postedInArt = arts.some((a) => (a.innerText || '').toLowerCase().includes(needle));
+    return { boxHasUrl, postedInArt };
+  }, { needle: chapUrl.toLowerCase().slice(0, 32) }).catch(() => ({ boxHasUrl: false, postedInArt: false }));
+
+  const tryClickSendButton = async () => page.evaluate(() => {
+    const btns = [
+      ...document.querySelectorAll(
+        '#focused-state-composer-submit [role="button"], #focused-state-composer-submit button, '
+        + '[role="button"][aria-label="Comment" i], [role="button"][aria-label="Bình luận" i], '
+        + '[role="button"][aria-label="Send" i], [role="button"][aria-label="Gửi" i], '
+        + 'button[aria-label="Comment" i], button[aria-label="Bình luận" i], '
+        + 'button[aria-label="Send" i], button[aria-label="Gửi" i]'
+      ),
+    ];
+    for (let i = btns.length - 1; i >= 0; i--) {
+      const b = btns[i];
+      const r = b.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) continue;
+      if (b.getAttribute('aria-disabled') === 'true' || b.disabled) continue;
+      b.click();
+      return b.getAttribute('aria-label') || 'submit';
+    }
+    return '';
+  }).catch(() => '');
+
+  await commentBox.scrollIntoViewIfNeeded().catch(() => {});
   await commentBox.click();
   await sleep(500);
 
@@ -621,19 +748,54 @@ async function commentChapLink(page, chapUrl) {
   await page.keyboard.insertText(COMMENT_PREFIX);
   await page.keyboard.press('Shift+Enter');
   await page.keyboard.insertText(chapUrl);
-  await sleep(1000);
-  await page.keyboard.press('Enter');
+  await sleep(1600); // give Facebook a moment to attach link preview without swallowing Enter
 
-  // Wait until comment appears / stops showing "Posting..."
-  await sleep(5000);
-  const posted = await page.locator(`text=/${chapUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 32)}/i`).first().isVisible().catch(() => false);
-  if (posted) {
-    log('Đã bình luận link Chap thành công.');
-  } else {
-    log('Đã gửi bình luận (chờ thêm 4s để Facebook hoàn tất preview)...');
-    await sleep(4000);
+  // Attempt 1: Enter
+  await page.keyboard.press('Enter');
+  await sleep(2800);
+  let state = await checkPostedOutsideBox();
+
+  // Attempt 2: If link is still stuck inside the textbox, click explicit Send / Comment button!
+  if (!state.postedInArt && state.boxHasUrl) {
+    const clickedLbl = await tryClickSendButton();
+    if (clickedLbl) log(`Enter chưa gửi được — đã bấm nút "${clickedLbl}" để đăng bình luận...`);
+    else await page.keyboard.press('Control+Enter').catch(() => {});
+    await sleep(3200);
+    state = await checkPostedOutsideBox();
   }
-  return true;
+
+  // Attempt 3: Retry Enter + Send once more (handles slow link preview focus loss)
+  if (!state.postedInArt && state.boxHasUrl) {
+    await commentBox.click().catch(() => {});
+    await sleep(400);
+    await page.keyboard.press('End').catch(() => {});
+    await page.keyboard.press('Enter').catch(() => {});
+    await sleep(1200);
+    await tryClickSendButton();
+    await sleep(3500);
+    state = await checkPostedOutsideBox();
+  }
+
+  // Final verification wait
+  if (!state.postedInArt) {
+    const visibleText = await page.locator(`text=/${escapedPrefix}/i`).first().isVisible().catch(() => false);
+    if (visibleText && !state.boxHasUrl) {
+      state.postedInArt = true;
+    } else {
+      await sleep(3500);
+      state = await checkPostedOutsideBox();
+    }
+  }
+
+  if (state.postedInArt || !state.boxHasUrl) {
+    log('✅ Đã bình luận link Chap thành công.');
+    return true;
+  }
+
+  const errShot = path.join(LOGS_DIR, `error_comment_row_${rowNum || Date.now()}.png`);
+  fs.mkdirSync(path.dirname(errShot), { recursive: true });
+  await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+  throw new Error(`Đã đăng Reel nhưng CHƯA gửi được link bình luận Chap 1 (vẫn kẹt trong ô nhập) — đã lưu ảnh: ${errShot}`);
 }
 
 function toReelsTabUrl(pageUrl) {
@@ -964,7 +1126,7 @@ async function processRow(page, row) {
     throw new Error(`Hết ${NOTIF_TIMEOUT_SEC}s vẫn chưa thấy thông báo "Your reel is ready to view". Reel có thể vẫn đang xử lý.`);
   }
 
-  await commentChapLink(page, row.chapUrl);
+  await commentChapLink(page, row.chapUrl, row.rowNum);
 }
 
 async function main() {

@@ -126,13 +126,14 @@ function readSheetProgress(acc) {
     if (status === 'done') done++;
     else if (status === 'skipped') skipped++;
     else if (status === 'error') error++;
+    const tsRaw = info.finishedAt || info.skippedAt || info.failedAt || '';
     entries.push({
       rowNum: Number(rowNum) || rowNum,
       status,
       id: info.id || '',
       pageUrl: info.pageUrl || '',
       reason: info.reason || info.error || info.message || '',
-      finishedAt: info.finishedAt || '',
+      finishedAt: tsRaw,
     });
   }
   entries.sort((a, b) => Number(a.rowNum) - Number(b.rowNum));
@@ -578,8 +579,21 @@ function findChromeExe() {
   return candidates.find((p) => fs.existsSync(p)) || undefined;
 }
 
-function normPageKey(u) {
-  return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+export function normPageKey(u) {
+  const s = String(u || '').trim().toLowerCase();
+  if (!s) return '';
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    if (/profile\.php/i.test(parsed.pathname)) {
+      const id = parsed.searchParams.get('id');
+      if (id) return `id:${id.replace(/\D/g, '')}`;
+    }
+    const host = parsed.hostname.replace(/^(www\.|m\.|web\.|mbasic\.)/i, '');
+    const p = parsed.pathname.replace(/\/+$/, '');
+    return `${host}${p}`;
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
 }
 
 export function loadPostedHistory() {
@@ -775,9 +789,10 @@ export function getPageDispatchStatuses() {
   const ingestRow = (accName, pageUrl, statusRaw, finishedAt, reason, source) => {
     const pKey = normPageKey(pageUrl);
     if (!pKey) return;
+    const accKey = String(accName || '').trim().toLowerCase();
     const status = String(statusRaw || '').toLowerCase();
     const ts = Date.parse(finishedAt || '') || 0;
-    const key = `${accName}|${pKey}`;
+    const key = `${accKey}|${pKey}`;
     if (!byAccPage[key]) {
       byAccPage[key] = {
         latestStatus: '',
@@ -808,7 +823,7 @@ export function getPageDispatchStatuses() {
     }
   };
 
-  // 1. Dispatch queue state files: <account>_<stamp>.state.json
+  // 1. Dispatch queue state files: outputs/fb_queue/<account>_<stamp>.state.json
   if (fs.existsSync(QUEUE_DIR)) {
     const files = fs.readdirSync(QUEUE_DIR).filter((f) => f.endsWith('.state.json'));
     for (const f of files) {
@@ -818,17 +833,49 @@ export function getPageDispatchStatuses() {
       const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
       for (const info of Object.values(rows)) {
         if (!info || typeof info !== 'object') continue;
-        ingestRow(accName, info.pageUrl, info.status, info.finishedAt, info.reason || info.error || info.message || '', 'dispatch');
+        const tsRaw = info.finishedAt || info.skippedAt || info.failedAt || '';
+        ingestRow(accName, info.pageUrl, info.status, tsRaw, info.reason || info.error || info.message || '', 'dispatch');
       }
     }
   }
 
-  // 2. Google Sheet state files per account
+  // 2. Google Sheet state files configured in accounts.json
+  const scannedStateFiles = new Set();
   const accs = loadPosterAccounts();
   for (const acc of accs) {
+    const sf = getStateFilePath(acc);
+    scannedStateFiles.add(path.resolve(sf).toLowerCase());
     const prog = readSheetProgress(acc);
     for (const e of prog.entries) {
       ingestRow(acc.name, e.pageUrl, e.status, e.finishedAt, e.reason || '', 'sheet');
+    }
+  }
+
+  // 3. Fallback scan of fb-reel-poster/states/*.json and root state.json (handles renamed/custom state files!)
+  const statesDir = path.join(POSTER_DIR, 'states');
+  if (fs.existsSync(statesDir)) {
+    for (const f of fs.readdirSync(statesDir).filter((x) => x.endsWith('.json'))) {
+      const full = path.resolve(statesDir, f);
+      if (scannedStateFiles.has(full.toLowerCase())) continue;
+      scannedStateFiles.add(full.toLowerCase());
+      const accName = path.basename(f, '.json');
+      const st = readJsonBomSafe(full, null);
+      const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
+      for (const info of Object.values(rows)) {
+        if (!info || typeof info !== 'object') continue;
+        const tsRaw = info.finishedAt || info.skippedAt || info.failedAt || '';
+        ingestRow(accName, info.pageUrl, info.status, tsRaw, info.reason || info.error || info.message || '', 'sheet');
+      }
+    }
+  }
+  const rootState = path.resolve(POSTER_DIR, 'state.json');
+  if (fs.existsSync(rootState) && !scannedStateFiles.has(rootState.toLowerCase())) {
+    const st = readJsonBomSafe(rootState, null);
+    const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
+    for (const info of Object.values(rows)) {
+      if (!info || typeof info !== 'object') continue;
+      const tsRaw = info.finishedAt || info.skippedAt || info.failedAt || '';
+      ingestRow('nick1', info.pageUrl, info.status, tsRaw, info.reason || info.error || info.message || '', 'sheet');
     }
   }
 

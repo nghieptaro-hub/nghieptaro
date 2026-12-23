@@ -10,7 +10,7 @@ import { renderWithPreset, probeVideo, resolveEsrgan } from './renderer.mjs';
 import { exportExcel, exportCsv } from './exporter.mjs';
 import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.mjs';
 import { scrapeStoryUrl } from './scraper.mjs';
-import { openTtcLogin, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
+import { openTtcLogin, autoLoginTtcStudio, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
 import { openFbLogin, getFbStatus, extractLinkFromReelComments } from './fb_comments.mjs';
 import {
   isPosterAvailable,
@@ -35,6 +35,7 @@ import {
   loadLastBatches,
   loadBlockedPages,
   getBlockedPageKeys,
+  normPageKey,
   addBlockedPages,
   removeBlockedPage,
   clearAllBlockedPages,
@@ -1270,6 +1271,8 @@ async function runPipelineJob(jobId) {
                 scrapedJsonPath: reel.scraped?.jsonPath || '',
                 portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
                 siteId: cms.siteId || '',
+                cmsEmail: cms.email || '',
+                cmsPassword: cms.password || '',
                 maxChapters: maxCh,
                 headless: true,
                 onStart: () => {
@@ -2032,6 +2035,31 @@ const server = http.createServer(async (req, res) => {
       });
       return sendJson(res, 200, { ok: true, msg: 'Đã mở cửa sổ Chrome đăng nhập TTC Studio.' });
     }
+    if (req.method === 'POST' && p === '/api/ttc/auto-login') {
+      const cms = loadSettings().cmsConfig || {};
+      if (!cms.email || !cms.password) {
+        return sendJson(res, 400, { error: 'Hãy nhập Email và Mật khẩu CMS rồi bấm "Lưu cấu hình CMS" trước!' });
+      }
+      try {
+        const result = await autoLoginTtcStudio({
+          portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+          email: cms.email,
+          password: cms.password,
+          onLog: (m) => pushLog(m, 'info', 'TTC-LOGIN'),
+        });
+        broadcast('auth_status', {
+          target: 'ttc',
+          loggedIn: true,
+          autoLoggedIn: true,
+          ttcReady: true,
+          fbReady: getFbStatus().hasProfile,
+        });
+        return sendJson(res, 200, result);
+      } catch (err) {
+        pushLog(`⚠️ Đăng nhập tự động TTC Studio thất bại: ${err?.message || err}`, 'warn', 'TTC-LOGIN');
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
     if (req.method === 'GET' && p === '/api/ttc/status') {
       return sendJson(res, 200, { ...getTtcStatus(), queue: getTtcQueueStatus() });
     }
@@ -2373,7 +2401,7 @@ const server = http.createServer(async (req, res) => {
         const pageUrl = String(a.pageUrl || '').trim();
         const videoPath = String(a.videoPath || '').trim();
         if (!nick || !pageUrl || !videoPath) continue;
-        if (blockedKeys.has(pageUrl.toLowerCase().replace(/\/+$/, ''))) {
+        if (blockedKeys.has(normPageKey(pageUrl))) {
           blockedDropped++;
           continue;
         }
@@ -2555,6 +2583,8 @@ const server = http.createServer(async (req, res) => {
           scrapedJsonPath: snapReel.scraped?.jsonPath || '',
           portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
           siteId: cms.siteId || '',
+          cmsEmail: cms.email || '',
+          cmsPassword: cms.password || '',
           maxChapters: maxCh,
           headless: true,
           onStart: () => {

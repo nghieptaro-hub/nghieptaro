@@ -2065,6 +2065,7 @@
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" id="btnTtcAutoLogin" style="background:#059669;border-color:#10b981;color:#fff;">⚡ Đăng nhập tự động (Email/MK)</button>
               <button type="button" id="btnTtcLogin" style="background:#4f46e5;border-color:#6366f1;color:#fff;">🔐 Đăng nhập TTC Studio (1 lần)</button>
               <span class="badge b-idle" id="ttcLoginBadge">Chưa kiểm tra</span>
             </div>
@@ -2201,14 +2202,20 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
                 <select id="fbPostVidFilter" style="font-size:11.5px;padding:4px 8px;width:auto;">
                   <option value="ready">Sẵn sàng đăng</option>
-                  <option value="has_chap">Có Link Chap 1</option>
+                  <option value="unused_all">✨ Chưa dùng ở VIA nào</option>
+                  <option value="unused_other">🔒 Chưa dùng ở VIA khác</option>
                   <option value="unused_via">Chưa đăng ở VIA này</option>
+                  <option value="has_chap">Có Link Chap 1</option>
                   <option value="all_video">Tất cả có video</option>
                 </select>
                 <input type="text" id="fbPostVidSearch" placeholder="Tìm tên/caption..." style="font-size:11.5px;padding:4px 8px;flex:1;min-width:90px;" />
                 <button type="button" class="btn-sm" id="btnFbVidsAll">✓ Hết</button>
                 <button type="button" class="btn-sm" id="btnFbVidsNone">Bỏ</button>
               </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;margin-bottom:5px;cursor:pointer;user-select:none;">
+                <input type="checkbox" id="fbHideUsedOther" checked style="width:auto;margin:0;" />
+                <span>Tự ẩn video đã đăng / đang chờ ở VIA khác (tránh đăng trùng chéo VIA)</span>
+              </label>
               <div id="fbPostVidsMeta" style="font-size:11px;color:var(--muted);margin-bottom:6px;">0 video được chọn</div>
               <div id="fbPostVidsList" style="max-height:310px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
             </div>
@@ -5436,6 +5443,40 @@
         b.disabled = false; b.textContent = '🔐 Đăng nhập Facebook (1 lần)';
       }
     });
+    if ($('btnTtcAutoLogin')) {
+      $('btnTtcAutoLogin').addEventListener('click', async () => {
+        const b = $('btnTtcAutoLogin');
+        b.disabled = true; b.textContent = '⏳ Đang đăng nhập...';
+        try {
+          const emailVal = $('cmsEmail').value.trim();
+          const passVal = $('cmsPassword').value;
+          if (emailVal || passVal) {
+            const cmsConfig = {
+              type: activeCmsType,
+              portalUrl: $('cmsPortalUrl').value.trim(),
+              domain: $('cmsDomain').value.trim(),
+              email: emailVal,
+              siteId: $('cmsSiteId').value.trim(),
+              postMode: $('cmsPostMode').value,
+              publishStatus: $('cmsPubStatus').value,
+            };
+            if (passVal) cmsConfig.password = passVal;
+            settings = await api('/api/settings', { method: 'POST', body: JSON.stringify({ cmsConfig }) });
+            fillSettings();
+          }
+          const res = await api('/api/ttc/auto-login', { method: 'POST' });
+          if ($('ttcLoginBadge')) {
+            $('ttcLoginBadge').className = 'badge b-ok';
+            $('ttcLoginBadge').textContent = 'Đã đăng nhập TTC thành công';
+          }
+          toast(res.alreadyLoggedIn ? '✅ Phiên TTC Studio vẫn đang đăng nhập tốt!' : '✅ Đăng nhập tự động TTC Studio thành công! Từ giờ bị văng phiên tool sẽ tự đăng nhập lại.');
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          b.disabled = false; b.textContent = '⚡ Đăng nhập tự động (Email/MK)';
+        }
+      });
+    }
     $('btnSaveCms').addEventListener('click', async () => {
       try {
         const cmsConfig = {
@@ -5447,10 +5488,23 @@
           postMode: $('cmsPostMode').value,
           publishStatus: $('cmsPubStatus').value,
         };
-        if ($('cmsPassword').value) cmsConfig.password = $('cmsPassword').value;
+        const typedPass = Boolean($('cmsPassword').value);
+        if (typedPass) cmsConfig.password = $('cmsPassword').value;
         settings = await api('/api/settings', { method: 'POST', body: JSON.stringify({ cmsConfig }) });
         fillSettings();
-        toast('Đã lưu cấu hình CMS (chờ cắm API)!');
+        toast('Đã lưu cấu hình CMS — tool sẽ tự đăng nhập lại nếu TTC bị văng phiên!');
+        if (typedPass && cmsConfig.email) {
+          try {
+            await api('/api/ttc/auto-login', { method: 'POST' });
+            if ($('ttcLoginBadge')) {
+              $('ttcLoginBadge').className = 'badge b-ok';
+              $('ttcLoginBadge').textContent = 'Đã đăng nhập TTC thành công';
+            }
+            toast('✅ Đã kiểm tra & đăng nhập tự động TTC Studio thành công!');
+          } catch (loginErr) {
+            toast(`Đã lưu cấu hình nhưng đăng nhập tự động báo: ${loginErr.message}`, true);
+          }
+        }
       } catch (err) { toast(err.message, true); }
     });
     $('btnOpenAppRoot').addEventListener('click', () => api('/api/open-folder', { method: 'POST', body: JSON.stringify({}) }));
@@ -5727,7 +5781,20 @@
     let fbLastSuccessByPage = {};
     let _fbDispRefreshTimer = null;
     function normFbPageKeyUi(u) {
-      return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
+      const s = String(u || '').trim().toLowerCase();
+      if (!s) return '';
+      try {
+        const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+        if (/profile\.php/i.test(parsed.pathname)) {
+          const id = parsed.searchParams.get('id');
+          if (id) return `id:${id.replace(/\D/g, '')}`;
+        }
+        const host = parsed.hostname.replace(/^(www\.|m\.|web\.|mbasic\.)/i, '');
+        const p = parsed.pathname.replace(/\/+$/, '');
+        return `${host}${p}`;
+      } catch {
+        return s.replace(/\/+$/, '');
+      }
     }
     function fmtLastPostedUi(iso) {
       if (!iso) return '—';
@@ -5746,7 +5813,8 @@
     }
     function getAssignRowDispatch(a) {
       const pKey = normFbPageKeyUi(a?.pageUrl);
-      const accRec = pKey ? fbDispatchByAccPage[`${a.account}|${pKey}`] : null;
+      const accKey = String(a?.account || '').trim().toLowerCase();
+      const accRec = pKey ? fbDispatchByAccPage[`${accKey}|${pKey}`] : null;
       const globalLast = pKey ? fbLastSuccessByPage[pKey] : null;
       return {
         status: accRec?.latestStatus || '',
@@ -6061,29 +6129,63 @@
       return { posted, queued };
     }
 
-    function getFilteredFbVideos() {
+    const FB_HIDE_OTHER_LS_KEY = 'reelStudio_fbHideUsedOther_v1';
+    function isHideUsedOtherOn() {
+      const el = $('fbHideUsedOther');
+      if (el) return el.checked;
+      try { const v = localStorage.getItem(FB_HIDE_OTHER_LS_KEY); return v === null ? true : v === '1'; } catch { return true; }
+    }
+    try {
+      const savedHide = localStorage.getItem(FB_HIDE_OTHER_LS_KEY);
+      if (savedHide !== null && $('fbHideUsedOther')) $('fbHideUsedOther').checked = savedHide === '1';
+    } catch {}
+    function isVideoUsedOnOtherVia(v, currentVia) {
+      const { posted, queued } = getVideoViaUsage(v);
+      const cur = String(currentVia || '');
+      const usedOtherPosted = Object.keys(posted).some((acc) => acc && acc !== cur && posted[acc] > 0);
+      const usedOtherQueued = Object.keys(queued).some((acc) => acc && acc !== cur && queued[acc] > 0);
+      return usedOtherPosted || usedOtherQueued;
+    }
+    function isVideoUsedAnywhere(v) {
+      const { posted, queued } = getVideoViaUsage(v);
+      return Object.keys(posted).some((acc) => posted[acc] > 0) || Object.keys(queued).some((acc) => queued[acc] > 0);
+    }
+
+    function getFilteredFbVideos(metaOut = null) {
       const flt = $('fbPostVidFilter').value;
       const proj = $('fbPostVidProj').value;
       const q = ($('fbPostVidSearch').value || '').trim().toLowerCase();
-      return fbAllVideos.filter((v) => {
+      const hideOther = isHideUsedOtherOn();
+      let hiddenOtherCount = 0;
+      const out = fbAllVideos.filter((v) => {
         if (proj && v.project !== proj) return false;
         if (flt === 'ready' && v.contentStatus !== 'ready') return false;
         if (flt === 'has_chap' && !String(v.chapUrl || '').trim()) return false;
+        if (flt === 'unused_all' && isVideoUsedAnywhere(v)) return false;
+        if (flt === 'unused_other' && isVideoUsedOnOtherVia(v, fbCurrentPageAcc)) return false;
         if (flt === 'unused_via') {
           const { posted, queued } = getVideoViaUsage(v);
           if (posted[fbCurrentPageAcc] || queued[fbCurrentPageAcc]) return false;
         }
+        if (hideOther && flt !== 'unused_other' && flt !== 'unused_all' && isVideoUsedOnOtherVia(v, fbCurrentPageAcc)) {
+          hiddenOtherCount++;
+          return false;
+        }
         if (q && !`${v.title || ''} ${v.cleanCaption || ''} ${v.presetName || ''}`.toLowerCase().includes(q)) return false;
         return true;
       });
+      if (metaOut) metaOut.hiddenOtherCount = hiddenOtherCount;
+      return out;
     }
 
     function renderFbPostVideos() {
       const st = getViaState(fbCurrentPageAcc);
       const checkedSet = new Set(st.checkedVids || []);
-      const list = getFilteredFbVideos();
+      const meta = { hiddenOtherCount: 0 };
+      const list = getFilteredFbVideos(meta);
       const selCount = list.filter((v) => checkedSet.has(v.itemId)).length;
-      $('fbPostVidsMeta').textContent = `Hiển thị ${list.length} video · Đã chọn cho ${fbCurrentPageAcc || '—'}: ${selCount} video`;
+      const hideNote = meta.hiddenOtherCount > 0 ? ` · đã ẩn ${meta.hiddenOtherCount} bài dùng ở VIA khác` : '';
+      $('fbPostVidsMeta').textContent = `Hiển thị ${list.length} video${hideNote} · Đã chọn cho ${fbCurrentPageAcc || '—'}: ${selCount} video`;
       if (list.length === 0) {
         $('fbPostVidsList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Không có video phù hợp bộ lọc.</div>`;
         return;
@@ -6136,6 +6238,7 @@
           sfBtn('done', `✅ Đã đăng thành công (${cntDone})`, '#059669'),
           sfBtn('pending', `⏳ Chưa đăng (${cntPending})`, '#2563eb'),
           sfBtn('issue', `⚠ Lỗi / Bỏ qua (${cntIssue})`, '#d97706'),
+          `<button type="button" class="btn-sm" data-fbadisprefresh="1" title="Làm mới trạng thái &amp; giờ đăng mới nhất từ file state" style="padding:3px 8px;font-size:11px;margin-left:auto;border-color:rgba(14,165,233,.45);color:#7dd3fc;">↻ Cập nhật trạng thái</button>`,
         ].join('');
       }
       const rows = scopedRows.filter(({ disp }) => {
@@ -6259,6 +6362,12 @@
     $('fbDistDelay').addEventListener('input', () => saveInputsToVia(fbCurrentPageAcc));
     $('fbDistMinHrs').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); renderFbAssignments(); });
     $('fbPostVidFilter').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
+    if ($('fbHideUsedOther')) {
+      $('fbHideUsedOther').addEventListener('change', (e) => {
+        try { localStorage.setItem(FB_HIDE_OTHER_LS_KEY, e.target.checked ? '1' : '0'); } catch {}
+        renderFbPostVideos();
+      });
+    }
     $('fbPostVidProj').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
     $('fbPostVidSearch').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
 
@@ -6555,6 +6664,16 @@
       if (asf) {
         fbAssignStatusFilter = asf.dataset.fbasf;
         renderFbAssignments();
+        return;
+      }
+      if (e.target.closest('[data-fbadisprefresh]')) {
+        try {
+          const d = await api('/api/poster/dispatch-statuses');
+          fbDispatchByAccPage = d.dispatchStatusByAccPage || {};
+          fbLastSuccessByPage = d.lastSuccessByPage || {};
+          renderFbAssignments();
+          toast('Đã làm mới trạng thái & thời gian đăng gần nhất!');
+        } catch (err) { toast(err.message, true); }
         return;
       }
       const actBtn = e.target.closest('[data-fbact]');

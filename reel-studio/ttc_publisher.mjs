@@ -322,12 +322,112 @@ export async function discoverChapterUrlsForTtc({
  * - Chapter Links (/partner/yield/series): tick input[name="articles"] -> input[name="series_title"] -> "Preview chapter links"
  *   -> grab exact Chapter 1 URL from preview table -> click "Apply navigation"
  */
+/**
+ * Fill and submit the TTC Studio /login form using locally saved credentials.
+ * Never logs or echoes email/password. Stops cleanly if CAPTCHA or 2FA is detected.
+ */
+async function tryAutoLoginWithCredentials(page, { base, email, password, onLog = () => {} }) {
+  const cleanEmail = String(email || '').trim();
+  const cleanPass = String(password || '');
+  if (!cleanEmail || !cleanPass) {
+    return { ok: false, reason: 'Chưa lưu Email và Mật khẩu CMS trong tab Cài đặt.' };
+  }
+  const cur = page.url() || '';
+  if (!/\/login|\/signin|\/sign-in/i.test(cur)) {
+    await page.goto(`${base}/login`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(800);
+  }
+  const pageText = await page.evaluate(() => document.body?.innerText || '').catch(() => '');
+  const hasCaptcha = await page.evaluate(() => Boolean(
+    document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .cf-challenge, .g-recaptcha, .h-captcha')
+  )).catch(() => false);
+  if (hasCaptcha || /verify you are human|two-factor|verification code|enter otp|mã xác minh/i.test(pageText)) {
+    return { ok: false, reason: 'Trang đăng nhập yêu cầu CAPTCHA/2FA — vui lòng dùng nút "Đăng nhập TTC Studio (1 lần)" thủ công.' };
+  }
+  const emailInp = page.locator('input[type="email"], input[name="email"], input[autocomplete="username"]').first();
+  const passInp = page.locator('input[type="password"], input[name="password"]').first();
+  if (!(await emailInp.isVisible().catch(() => false)) || !(await passInp.isVisible().catch(() => false))) {
+    // Already logged in?
+    if (!/\/login|\/signin|\/sign-in/i.test(page.url() || '')) {
+      return { ok: true };
+    }
+    return { ok: false, reason: 'Không tìm thấy ô Email/Mật khẩu trên trang đăng nhập TTC Studio.' };
+  }
+
+  onLog('🔑 Phiên TTC Studio hết hạn — đang tự động đăng nhập lại bằng Email/Mật khẩu đã lưu...');
+  await emailInp.fill(cleanEmail);
+  await passInp.fill(cleanPass);
+  const submitBtn = page.locator('button[type="submit"], input[type="submit"]').first();
+  await submitBtn.click({ noWaitAfter: true, timeout: 20000 });
+
+  const waitStart = Date.now();
+  while (Date.now() - waitStart < 20000) {
+    const uNow = page.url() || '';
+    const stillHasPass = await page.locator('input[type="password"]').count().catch(() => 0);
+    if (uNow.startsWith(base) && !/\/login|\/signin|\/sign-in/i.test(uNow) && stillHasPass === 0) {
+      onLog('✅ Đã tự động đăng nhập lại TTC Studio thành công!');
+      return { ok: true };
+    }
+    const errBanner = await page.evaluate(() => {
+      const el = document.querySelector('.error, .alert, .alert-danger, [role="alert"], .yield-warning');
+      return el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    }).catch(() => '');
+    if (errBanner && /invalid|incorrect|wrong|failed|không đúng|sai/i.test(errBanner)) {
+      return { ok: false, reason: `TTC Studio từ chối đăng nhập: ${errBanner.slice(0, 140)}` };
+    }
+    await page.waitForTimeout(700);
+  }
+  const finalErr = await page.evaluate(() => {
+    const el = document.querySelector('.error, .alert, .alert-danger, [role="alert"], .yield-warning');
+    return el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  }).catch(() => '');
+  return {
+    ok: false,
+    reason: finalErr
+      ? `Đăng nhập tự động thất bại: ${finalErr.slice(0, 140)}`
+      : 'Đăng nhập tự động không chuyển trang khỏi /login — hãy kiểm tra lại Email/Mật khẩu CMS.',
+  };
+}
+
+export async function autoLoginTtcStudio({
+  portalUrl = 'https://cms.ttcnetwork.site',
+  email = '',
+  password = '',
+  onLog = () => {},
+} = {}) {
+  const base = normalizeBase(portalUrl);
+  return enqueueTtcTask(async () => {
+    let page = null;
+    try {
+      const ctx = await getOrLaunchSharedTtcContext(true);
+      page = await ctx.newPage();
+      page.setDefaultTimeout(25000);
+      await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(900);
+      const stillLogin = /\/login|\/signin|\/sign-in/i.test(page.url() || '')
+        || (await page.locator('input[type="password"]').count().catch(() => 0)) > 0;
+      if (!stillLogin) {
+        onLog('✅ Phiên TTC Studio hiện tại vẫn đang hoạt động!');
+        return { ok: true, alreadyLoggedIn: true };
+      }
+      const res = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
+      if (!res.ok) throw new Error(res.reason);
+      return { ok: true, autoLoggedIn: true };
+    } finally {
+      if (page && !page.isClosed()) await page.close().catch(() => {});
+      scheduleSharedIdleClose();
+    }
+  }, onLog);
+}
+
 export async function publishToTtcStudio({
   chapterUrls,
   storyTitle = '',
   scrapedJsonPath = '',
   portalUrl = 'https://cms.ttcnetwork.site',
   siteId = '',
+  cmsEmail = '',
+  cmsPassword = '',
   maxChapters = 20,
   headless = true,
   onStart = () => {},
@@ -338,16 +438,39 @@ export async function publishToTtcStudio({
   }
   return enqueueTtcTask(async () => {
     try { onStart(); } catch {}
-    return _publishToTtcStudioInner({
-      chapterUrls,
-      storyTitle,
-      scrapedJsonPath,
-      portalUrl,
-      siteId,
-      maxChapters,
-      headless,
-      onLog,
-    });
+    try {
+      return await _publishToTtcStudioInner({
+        chapterUrls,
+        storyTitle,
+        scrapedJsonPath,
+        portalUrl,
+        siteId,
+        cmsEmail,
+        cmsPassword,
+        maxChapters,
+        headless,
+        onLog,
+      });
+    } catch (err) {
+      // If session expired mid-run and user saved CMS Email/Password, auto re-login and retry ONCE!
+      if (err && err.code === 'TTC_LOGIN_EXPIRED' && cmsEmail && cmsPassword) {
+        onLog('🔄 Tự động đăng nhập lại TTC Studio và chạy tiếp bài này...');
+        return await _publishToTtcStudioInner({
+          chapterUrls,
+          storyTitle,
+          scrapedJsonPath,
+          portalUrl,
+          siteId,
+          cmsEmail,
+          cmsPassword,
+          maxChapters,
+          headless,
+          onLog,
+          _retriedLogin: true,
+        });
+      }
+      throw err;
+    }
   }, onLog);
 }
 
@@ -393,9 +516,12 @@ async function _publishToTtcStudioInner({
   scrapedJsonPath = '',
   portalUrl = 'https://cms.ttcnetwork.site',
   siteId = '',
+  cmsEmail = '',
+  cmsPassword = '',
   maxChapters = 20,
   headless = true,
   onLog = () => {},
+  _retriedLogin = false,
 }) {
   const isTreeIq = chapterUrls.length === 1 && /treeiq\.biz/i.test(chapterUrls[0]);
   const batch = chapterUrls.slice(0, 20);
@@ -428,7 +554,20 @@ async function _publishToTtcStudioInner({
     const curUrl = page.url();
     const hasLogin = await page.locator('input[type="password"]').count().catch(() => 0);
     if (/login|signin|sign-in/i.test(curUrl) || hasLogin > 0) {
-      throw new Error('Chưa đăng nhập TTC Studio — vào tab Cài đặt → Cấu hình CMS → bấm "Đăng nhập TTC Studio" trước!');
+      if (cmsEmail && cmsPassword) {
+        const loginRes = await tryAutoLoginWithCredentials(page, { base, email: cmsEmail, password: cmsPassword, onLog });
+        if (!loginRes.ok) {
+          throw new Error(`Chưa đăng nhập được TTC Studio: ${loginRes.reason}`);
+        }
+        await page.goto(importUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.waitForSelector('select[name="domain"], input[type="password"]', { timeout: 15000 }).catch(() => {});
+        const stillLogin = /login|signin|sign-in/i.test(page.url()) || (await page.locator('input[type="password"]').count().catch(() => 0)) > 0;
+        if (stillLogin) {
+          throw new Error('Đã đăng nhập nhưng vẫn bị quay lại trang Login TTC Studio — hãy kiểm tra tài khoản hoặc dùng "Đăng nhập TTC Studio (1 lần)".');
+        }
+      } else {
+        throw new Error('Chưa đăng nhập TTC Studio — vào tab Cài đặt → Cấu hình CMS → lưu Email/Mật khẩu (để tự đăng nhập) hoặc bấm "Đăng nhập TTC Studio (1 lần)"!');
+      }
     }
 
     // Select Target website dropdown (exact name="domain")
@@ -655,7 +794,9 @@ async function _publishToTtcStudioInner({
     page.off('response', onImportResp);
 
     if (importResultKind === 'login_expired') {
-      throw new Error('Phiên đăng nhập TTC Studio đã hết hạn — vào Cài đặt → bấm "Đăng nhập TTC Studio (1 lần)" lại!');
+      const err = new Error('Phiên đăng nhập TTC Studio đã hết hạn — hãy lưu Email/Mật khẩu trong Cài đặt (để tự đăng nhập lại) hoặc bấm "Đăng nhập TTC Studio (1 lần)".');
+      if (!_retriedLogin) err.code = 'TTC_LOGIN_EXPIRED';
+      throw err;
     }
     if (importResultKind === 'http_error') {
       const hint = (importPostStatus === 504 || importPostStatus === 524 || importPostStatus === 502)
@@ -1106,7 +1247,9 @@ async function _publishToTtcStudioInner({
           };
         }
         if (applyOutcome === 'login_expired') {
-          throw new Error(applyMsg);
+          const err = new Error(applyMsg);
+          if (!_retriedLogin) err.code = 'TTC_LOGIN_EXPIRED';
+          throw err;
         }
         // Retry ONCE if TTC reported SERIES_APPLY_SOURCE_CHANGED (freshly published articles still syncing)
         if (seriesAttempt < maxSeriesAttempts && /SERIES_APPLY_SOURCE_CHANGED/i.test(applyMsg)) {
