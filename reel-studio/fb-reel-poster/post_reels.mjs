@@ -477,10 +477,39 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
 async function pasteCaption(page, composer, caption) {
   if (!caption) return;
   log(`Đang dán nội dung caption (${caption.length} ký tự)...`);
-  const textbox = composer.scope.locator(
-    '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
-  ).first();
-  await textbox.waitFor({ state: 'visible', timeout: 15000 });
+
+  // NEVER use .first() blindly on [contenteditable="true"][role="textbox"] because Facebook keeps
+  // hidden "Comment as ..." feed textboxes earlier in the DOM behind /post/create!
+  const findBestCaptionBox = async () => {
+    const boxes = composer.scope.locator('[contenteditable="true"][role="textbox"]');
+    const count = await boxes.count().catch(() => 0);
+    let fallback = null;
+    for (let i = 0; i < count; i++) {
+      const box = boxes.nth(i);
+      if (!(await box.isVisible().catch(() => false))) continue;
+      const bb = await box.boundingBox().catch(() => null);
+      if (!bb || bb.width < 40 || bb.height < 16) continue;
+      const meta = await box.evaluate((el) => `${el.getAttribute('aria-label') || ''} ${el.getAttribute('aria-placeholder') || ''} ${el.getAttribute('placeholder') || ''}`).catch(() => '');
+      if (/comment as|bình luận dưới tên|write a comment|viết bình luận|reply to|trả lời/i.test(meta)) continue;
+      if (/describe your reel|mô tả thước phim|what's on your mind|bạn đang nghĩ gì|create a public post|tạo bài viết công khai/i.test(meta)) {
+        return box;
+      }
+      if (!fallback) fallback = box;
+    }
+    return fallback;
+  };
+
+  let textbox = null;
+  const waitEnd = Date.now() + 20000;
+  while (Date.now() < waitEnd) {
+    textbox = await findBestCaptionBox();
+    if (textbox) break;
+    await sleep(400);
+  }
+  if (!textbox) {
+    throw new Error('Không tìm thấy ô nhập caption đang hiển thị (Describe your reel / What\'s on your mind).');
+  }
+  await textbox.scrollIntoViewIfNeeded().catch(() => {});
   await textbox.click();
   await sleep(300);
 
@@ -498,7 +527,16 @@ async function pasteCaption(page, composer, caption) {
 }
 
 async function submitReelPost(page, composer) {
-  const postBtnLocator = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i }).first();
+  const findVisiblePostBtn = async () => {
+    const btns = page.getByRole('button', { name: /^(Post|Đăng|Publish)$/i });
+    const cnt = await btns.count().catch(() => 0);
+    for (let i = cnt - 1; i >= 0; i--) {
+      const b = btns.nth(i);
+      if (await b.isVisible().catch(() => false)) return b;
+    }
+    return btns.first();
+  };
+  let postBtnLocator = await findVisiblePostBtn();
 
   // Final safety check right before posting: never publish a text-only post if Facebook dropped the video!
   const verifyVideoStillAttached = async () => page.evaluate(() => {
@@ -541,6 +579,7 @@ async function submitReelPost(page, composer) {
     let extraNextClicks = 0;
 
     while (Date.now() < deadline) {
+      postBtnLocator = await findVisiblePostBtn();
       if (await postBtnLocator.isVisible().catch(() => false)) {
         if (!(await postBtnLocator.isDisabled().catch(() => true))) {
           postBtnReady = true;
@@ -767,10 +806,18 @@ async function commentChapLink(page, chapUrl, rowNum = '') {
   await commentBox.click();
   await sleep(500);
 
-  log('Đang nhập bình luận NEXT PART...');
-  await page.keyboard.insertText(COMMENT_PREFIX);
-  await page.keyboard.press('Shift+Enter');
-  await page.keyboard.insertText(chapUrl);
+  const prefixNoGap = String(COMMENT_PREFIX || '').trimEnd();
+  let finalChap = String(chapUrl || '').trim();
+  // Avoid double-wrapping if user's prefix already ends with "l.php?u="
+  if (/l\.php\?u=$/i.test(prefixNoGap) && /facebook\.com\/l\.php\?u=/i.test(finalChap)) {
+    try {
+      const inner = new URL(finalChap).searchParams.get('u');
+      if (inner && /^https?:\/\//i.test(inner)) finalChap = inner.trim();
+    } catch {}
+  }
+  const fullComment = `${prefixNoGap}${finalChap}`;
+  log(`Đang nhập bình luận liền mạch: ${fullComment}`);
+  await page.keyboard.insertText(fullComment);
   await sleep(1600); // give Facebook a moment to attach link preview without swallowing Enter
 
   // Attempt 1: Enter

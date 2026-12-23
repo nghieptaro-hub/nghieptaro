@@ -1,6 +1,6 @@
 {
-    "version":  "1.4.6",
-    "note":  "Sua loi treo \u0027Dang cho video dinh kem \u0026 tai len 100%...\u0027 tren trang facebook.com/post/create (Create reel): nhan dien dung trang toan man hinh, bo qua dialog an/khong co nut Next, nhan dien them Checking for copyrighted content / Choose a thumbnail, va in log chan doan neu cho qua 18s.",
+    "version":  "1.5.0",
+    "note":  "Tu dong chen dong CTA + Link Chap 1 vao dau CAPTION ('Don't miss the next part of the story:Click the PINNED LINK to read the full story <link>') tren tab Ket qua & Xuat file, CSV/Excel va ghep cap FB Reel Poster (idempotent, khong bi nhan doi).",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

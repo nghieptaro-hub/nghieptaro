@@ -4334,6 +4334,19 @@
       const done = job.items.filter((i) => i.status === 'done').length;
       const err = job.items.filter((i) => i.status === 'error').length;
       const needManual = (job.reels || []).filter((r) => r.scrapeStatus === 'needs_manual' || r.scrapeStatus === 'await_review').length;
+      const ttcBusyCount = (job.reels || []).filter((r) => r.ttcStatus === 'publishing' || r.ttcStatus === 'queued').length;
+      const ttcRetryEligible = (job.reels || []).filter((r) => {
+        const matching = (job.items || []).filter((it) => it.reelUrl === r.url);
+        const srcUrl = String(r.sourceUrl || matching[0]?.sourceUrls?.[0] || '').trim();
+        const hasChap = /^https?:\/\//i.test(String(r.chap1Url || matching.find((it) => it.chapUrl)?.chapUrl || '').trim());
+        return /^https?:\/\//i.test(srcUrl) && !hasChap && r.ttcStatus !== 'publishing' && r.ttcStatus !== 'queued';
+      });
+      const ttcRetryFailedCount = ttcRetryEligible.filter((r) => r.ttcStatus === 'error').length;
+      const ttcRetryBtnLabel = ttcRetryFailedCount > 0 && ttcRetryFailedCount === ttcRetryEligible.length
+        ? `🚀 Đăng TTC tất cả lỗi (${ttcRetryEligible.length})`
+        : (ttcRetryFailedCount > 0
+            ? `🚀 Đăng TTC lại (${ttcRetryEligible.length} bài lỗi/thiếu)`
+            : `🚀 Đăng TTC tất cả (${ttcRetryEligible.length})`);
       const avgPct = job.items.length
         ? Math.round(job.items.reduce((s, it) => s + (it.status === 'done' ? 100 : (it.progress || 0)), 0) / job.items.length)
         : 0;
@@ -4479,6 +4492,8 @@
                 <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Xong ${done}/${job.items.length} · ${job.concurrency || 2} luồng song song · Lỗi ${err}</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${ttcRetryEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlTtcRetryAll" data-pljid="${esc(job.id)}" data-count="${ttcRetryEligible.length}" title="Xếp hàng đăng TTC Studio tuần tự cho toàn bộ bài lỗi/chưa có Link Chap 1 (dùng 1 phiên Chrome ấm, tự đăng nhập lại nếu đã lưu Email/MK)" style="background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:600;">${ttcRetryBtnLabel}</button>` : ''}
+                ${ttcBusyCount > 0 ? `<button type="button" class="btn-sm" disabled style="background:#6d28d9;border-color:#8b5cf6;color:#fff;opacity:0.85;">⏳ Đang đăng TTC (${ttcBusyCount})...</button>` : ''}
                 ${job.status === 'running' ? `<button type="button" class="btn-red btn-sm" id="btnCancelActive">■ Hủy Job</button>` : ''}
                 <button type="button" class="btn-sm" id="btnPlOpenDir">📁 Thư mục xuất</button>
                 <button type="button" class="btn-sm" id="btnViewJobResults" style="background:#4f46e5;border-color:#6366f1;color:#fff;">🗂 Xem trong Kết quả →</button>
@@ -4552,6 +4567,26 @@
       if (cp) {
         await navigator.clipboard.writeText(cp.dataset.plcopycap || '');
         toast('Đã copy caption!');
+        return;
+      }
+      const ttcAllBtn = e.target.closest('#btnPlTtcRetryAll');
+      if (ttcAllBtn) {
+        const jid = ttcAllBtn.dataset.pljid;
+        const cnt = Number(ttcAllBtn.dataset.count || 0);
+        if (!cnt) return;
+        if (!confirm(`Đăng TTC & lấy Link Chap 1 hàng loạt cho ${cnt} bài lỗi/thiếu trong dự án "${jid}"?\n\n• Tool sẽ chạy tuần tự qua 1 phiên Chrome ấm (không bị trộn chương).\n• Tự tái sử dụng file .json đã cào (nếu có) và tự đăng nhập lại nếu bạn đã lưu Email/MK TTC trong Cài đặt.`)) return;
+        const maxCh = Math.max(1, Math.min(20, Number($('plMaxChapters').value || 20) || 20));
+        ttcAllBtn.disabled = true; ttcAllBtn.textContent = `⏳ Đang xếp hàng (${cnt})...`;
+        try {
+          const res = await api(`/api/jobs/${encodeURIComponent(jid)}/ttc-retry-failed`, {
+            method: 'POST',
+            body: JSON.stringify({ maxChapters: maxCh }),
+          });
+          toast(`🚀 Đã xếp hàng đăng bù TTC cho ${res.queuedCount} bài — theo dõi tiến độ trực tiếp trên từng dòng!`);
+        } catch (err) {
+          toast(err.message, true);
+          ttcAllBtn.disabled = false;
+        }
         return;
       }
       const ttcBtn = e.target.closest('[data-plttc]');

@@ -2,6 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 
+export const DEFAULT_CAPTION_CTA = '📖 Don’t miss the next part of the story:Click the PINNED LINK to read the full story👇';
+
+export function formatCaptionWithCta(caption, chapUrl = '') {
+  const cap = String(caption ?? '').replace(/\r\n/g, '\n').trim();
+  const link = String(chapUrl ?? '').trim();
+  const hasValidLink = /^https?:\/\//i.test(link);
+  if (!hasValidLink) return cap;
+
+  const ctaLineRe = /^\s*📖\s*Don[’']t\s+miss\s+the\s+next\s+part\s+of\s+the\s+story\s*:\s*Click\s+the\s+PINNED\s+LINK\s+to\s+read\s+the\s+full\s+story\s*👇[^\n]*/i;
+  if (ctaLineRe.test(cap)) {
+    const m = cap.match(ctaLineRe);
+    if (m && m[0].includes(link)) return cap;
+    const rest = cap.slice(m ? m[0].length : 0).trim();
+    const head = `${DEFAULT_CAPTION_CTA} ${link}`;
+    return rest ? `${head}\n${rest}` : head;
+  }
+
+  const head = `${DEFAULT_CAPTION_CTA} ${link}`;
+  return cap ? `${head}\n${cap}` : head;
+}
+
 function csvEscape(v) {
   const s = String(v ?? '');
   if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -26,7 +47,7 @@ export async function exportExcel({ items, outputPath, fbPosterFormat = true }) 
       item.id || '',
       item.page || '',
       item.outputPath || '',
-      item.cleanCaption || item.rawCaption || '',
+      formatCaptionWithCta(item.cleanCaption || item.rawCaption || '', item.chapUrl || ''),
       item.chapUrl || '',
       item.reelUrl || '',
       (item.sourceUrls || []).join('\n'),
@@ -68,7 +89,7 @@ export function exportCsv({ items, outputPath, fbPosterFormat = true }) {
       item.id || '',
       item.page || '',
       item.outputPath || '',
-      item.cleanCaption || item.rawCaption || '',
+      formatCaptionWithCta(item.cleanCaption || item.rawCaption || '', item.chapUrl || ''),
       item.chapUrl || '',
       item.reelUrl || '',
       (item.sourceUrls || []).join('\n'),
