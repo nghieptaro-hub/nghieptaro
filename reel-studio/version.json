@@ -1,6 +1,6 @@
 {
-    "version":  "1.5.0",
-    "note":  "Tu dong chen dong CTA + Link Chap 1 vao dau CAPTION ('Don't miss the next part of the story:Click the PINNED LINK to read the full story <link>') tren tab Ket qua & Xuat file, CSV/Excel va ghep cap FB Reel Poster (idempotent, khong bi nhan doi).",
+    "version":  "1.5.1",
+    "note":  "Start_ReelStudio.bat chay an hoan toan (khong giu cua so cmd den tren man hinh) va tu kiem tra cong 3457 tranh mo trung / loi EADDRINUSE.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
