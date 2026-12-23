@@ -1,6 +1,6 @@
 {
-    "version":  "1.4.5",
-    "note":  "Tu dong dang nhap lai TTC Studio bang Email/Mat khau CMS da luu khi phien bi vang (dau luot, giua Import, giua Apply navigation — khong ghi log mat khau, tu dung neu co CAPTCHA/2FA). Them nut \u0027⚡ Dang nhap tu dong (Email/MK)\u0027 trong Cai dat -\u003e Cau hinh CMS.",
+    "version":  "1.4.6",
+    "note":  "Sua loi treo \u0027Dang cho video dinh kem \u0026 tai len 100%...\u0027 tren trang facebook.com/post/create (Create reel): nhan dien dung trang toan man hinh, bo qua dialog an/khong co nut Next, nhan dien them Checking for copyrighted content / Choose a thumbnail, va in log chan doan neu cho qua 18s.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

@@ -361,19 +361,29 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
   // Wait for REAL proof that the video finished uploading before allowing caption/post!
   // NEVER return without confirming video attachment (prevents text-only posts!).
   log('Đang chờ video đính kèm & tải lên 100%...');
-  const deadline = Date.now() + 180000; // 3 minutes max
+  const startedWaitAt = Date.now();
+  const deadline = startedWaitAt + 180000; // 3 minutes max
   let videoConfirmed = false;
+  let loggedDiag = false;
   const baseNameLower = path.basename(videoPath).toLowerCase();
 
   while (Date.now() < deadline) {
     const check = await page.evaluate((bName) => {
-      const dlg = [...document.querySelectorAll('[role="dialog"]')].find((d) => /Create post|Tạo bài viết/i.test(d.innerText || '')) || null;
+      const isFullCreatePage = /\/post\/create|\/reels\/create/i.test(location.pathname || '');
+      const dlg = isFullCreatePage
+        ? null
+        : ([...document.querySelectorAll('[role="dialog"]')].find((d) => {
+            const r = d.getBoundingClientRect();
+            if (r.width < 120 || r.height < 120) return false;
+            const t = d.innerText || '';
+            return /Create post|Tạo bài viết/i.test(t) && /\b(Next|Tiếp)\b/i.test(t);
+          }) || null);
       const root = dlg || document.body;
       const txt = root?.innerText || '';
       const hasPctUploading = /\b\d{1,2}%\b/.test(txt) && !/\b100%\b/.test(txt);
       const hasUploadingText = /\b(uploading|đang tải lên|processing video|đang xử lý video)\b/i.test(txt);
       const has100 = /\b100%\b/.test(txt);
-      const hasMediaBadge = /Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish|Remove video|Xóa video|Edit video|Chỉnh sửa video|Replace video|Thay thế video/i.test(txt);
+      const hasMediaBadge = /Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish|Checking for copyrighted content|Đang kiểm tra nội dung có bản quyền|Choose a thumbnail|Chọn hình thu nhỏ|Remove video|Xóa video|Edit video|Chỉnh sửa video|Replace video|Thay thế video/i.test(txt);
       const hasFileName = bName.length >= 6 && txt.toLowerCase().includes(bName);
       const vids = [...(root?.querySelectorAll('video') || [])];
       const hasVideoEl = vids.some((v) => {
@@ -381,7 +391,20 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
         return r.width >= 30 || r.height >= 30 || Boolean(v.currentSrc || v.src || v.readyState >= 1);
       });
       const hasImgOnlyErr = /can't upload|cannot upload|không thể tải lên|file is too large|tệp quá lớn|unsupported format/i.test(txt);
+      const hasDescribeBox = Boolean([...(root?.querySelectorAll('[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]') || [])].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 40 && r.height > 15;
+      }));
+      const postReady = Boolean([...(root?.querySelectorAll('[role="button"], button') || [])].some((b) => {
+        const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
+        if (!/^(Post|Đăng|Publish)$/i.test(label)) return false;
+        const r = b.getBoundingClientRect();
+        if (r.width < 20 || r.height < 20) return false;
+        return !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      }));
       return {
+        url: location.pathname || '',
+        isFullCreatePage,
         inDialog: Boolean(dlg),
         hasPctUploading,
         hasUploadingText,
@@ -390,36 +413,32 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
         hasFileName,
         hasVideoEl,
         hasImgOnlyErr,
+        hasDescribeBox,
+        postReady,
       };
     }, baseNameLower).catch(() => ({
-      inDialog: false, hasPctUploading: false, hasUploadingText: false, has100: false,
-      hasMediaBadge: false, hasFileName: false, hasVideoEl: false, hasImgOnlyErr: false,
+      url: '', isFullCreatePage: false, inDialog: false, hasPctUploading: false, hasUploadingText: false, has100: false,
+      hasMediaBadge: false, hasFileName: false, hasVideoEl: false, hasImgOnlyErr: false, hasDescribeBox: false, postReady: false,
     }));
 
     if (check.hasImgOnlyErr) {
       throw new Error(`Facebook báo lỗi tải video "${path.basename(videoPath)}" — đã hủy đăng để tránh đăng mỗi chữ.`);
     }
 
-    // Flow B/C: full-page "Create reel" / "Create post" composer
-    if (!check.inDialog) {
-      const fpHeading = page.getByText(/^(Create reel|Tạo thước phim|Create post|Tạo bài viết)$/i).first();
-      const describeBox = page.locator(
-        '[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]'
-      ).first();
-      if ((await fpHeading.isVisible().catch(() => false)) && (await describeBox.isVisible().catch(() => false))) {
-        const reallyHasVideo = check.hasMediaBadge || check.hasVideoEl || check.has100 || check.hasFileName;
-        if (reallyHasVideo && !check.hasPctUploading && !check.hasUploadingText) {
-          log(`✅ Đã xác nhận video đính kèm sẵn sàng (Flow B/C: ${check.hasMediaBadge ? 'Uploaded media' : (check.hasVideoEl ? 'video preview' : '100%')}).`);
-          mode = 'create-reel';
-          scope = page;
-          videoConfirmed = true;
-          await sleep(1200);
-          break;
-        }
+    // Flow B/C: full-page "Create reel" / "Create post" composer (e.g. facebook.com/post/create)
+    if (check.isFullCreatePage || !check.inDialog) {
+      const reallyHasVideo = check.hasMediaBadge || check.hasVideoEl || check.has100 || check.hasFileName;
+      if (reallyHasVideo && (check.hasDescribeBox || check.postReady) && !check.hasPctUploading && !check.hasUploadingText) {
+        log(`✅ Đã xác nhận video đính kèm sẵn sàng (Flow B/C: ${check.hasMediaBadge ? 'Uploaded media' : (check.hasVideoEl ? 'video preview' : '100%')}${check.postReady ? ', nút Post bật' : ''}).`);
+        mode = 'create-reel';
+        scope = page;
+        videoConfirmed = true;
+        await sleep(1000);
+        break;
       }
     }
 
-    // Flow A: Create post modal dialog
+    // Flow A: Create post modal dialog (has visible Next/Tiếp button)
     if (check.inDialog) {
       const nextBtn = dialog.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
       const nextEnabled = (await nextBtn.isVisible().catch(() => false))
@@ -432,7 +451,6 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
       }
       if (!check.hasPctUploading && !check.hasUploadingText && nextEnabled && (check.hasVideoEl || check.hasMediaBadge || check.hasFileName)) {
         await sleep(3000);
-        // Double-check video element is still present
         const stillHasVid = await dialog.locator('video').count().catch(() => 0);
         if (stillHasVid > 0 || check.hasMediaBadge) {
           log('✅ Đã xác nhận video sẵn sàng (Flow A).');
@@ -441,7 +459,12 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
         }
       }
     }
-    await sleep(2000);
+
+    if (!loggedDiag && Date.now() - startedWaitAt > 18000) {
+      loggedDiag = true;
+      log(`ℹ️ Đang chờ tải video (${check.url || '?'} · dlg=${check.inDialog} · badge=${check.hasMediaBadge} · vid=${check.hasVideoEl} · pct=${check.hasPctUploading} · post=${check.postReady})...`);
+    }
+    await sleep(1800);
   }
 
   if (!videoConfirmed) {
