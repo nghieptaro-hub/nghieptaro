@@ -1,6 +1,6 @@
 {
-    "version":  "1.5.1",
-    "note":  "Start_ReelStudio.bat chay an hoan toan (khong giu cua so cmd den tren man hinh) va tu kiem tra cong 3457 tranh mo trung / loi EADDRINUSE.",
+    "version":  "1.5.2",
+    "note":  "Start_ReelStudio.bat mo giao dien bang profile rieng kem co --disable-gpu --disable-direct-composition de triet de loi nhap nhay man hinh 4K (AMD RX 580 / MPO / DirectComposition) ma khong anh huong Chrome chinh hay render FFmpeg.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

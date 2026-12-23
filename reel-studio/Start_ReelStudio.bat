@@ -15,7 +15,8 @@ set "CHROME="
 if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" set "CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe"
 if not defined CHROME if exist "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe" set "CHROME=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
 if defined CHROME (
-  start "" "%CHROME%" --app=http://127.0.0.1:3457
+  rem Dung profile rieng + tat GPU compositing de het nhap nhay man hinh 4K (AMD/MPO/DirectComposition)
+  start "" "%CHROME%" --user-data-dir="%APP_DIR%\ui-profile" --disable-gpu --disable-direct-composition --no-first-run --no-default-browser-check --app=http://127.0.0.1:3457
 ) else (
   start "" http://127.0.0.1:3457
 )
