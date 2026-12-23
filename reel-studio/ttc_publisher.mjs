@@ -937,166 +937,193 @@ async function _publishToTtcStudioInner({
       undefined,
       { timeout: 180000 }
     );
-    await page.waitForTimeout(1500);
+    // Wait slightly longer after bulk Publish so TTC Studio/WordPress finishes syncing article hashes
+    // (prevents SERIES_APPLY_SOURCE_CHANGED during Chapter Links Apply!)
+    const settleAfterPubMs = expectedCount >= 5 ? 4500 : 2800;
+    await page.waitForTimeout(settleAfterPubMs);
     onLog(`✅ Đã Publish đúng ${expectedCount} bài!`);
 
     let chap1Url = '';
     const publishedLinks = [];
 
     // 4. Link Chapters via Chapter Links (if >= 2 chapters) — strictly ONLY this story's articles!
+    // Auto-retries ONCE with a fresh Preview if TTC reports SERIES_APPLY_SOURCE_CHANGED.
     if (expectedCount >= 2) {
-      await page.goto(`${base}/partner/yield/series${seriesQDomain}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1400);
+      const maxSeriesAttempts = 2;
+      let seriesDone = false;
+      let lastErrMsg = '';
+      let lastOutcome = 'timeout';
 
-      const rowCheckboxes = page.locator('input[name="articles"][type="checkbox"]');
-      await rowCheckboxes.first().waitFor({ state: 'visible', timeout: 15000 });
-      const totalRows = await rowCheckboxes.count();
+      for (let seriesAttempt = 1; seriesAttempt <= maxSeriesAttempts; seriesAttempt++) {
+        if (seriesAttempt > 1) {
+          onLog('🔄 Phát hiện SERIES_APPLY_SOURCE_CHANGED — chờ 5s cho bài ổn định rồi tự tạo Preview & nối chương lại (lần 2)...');
+          await page.waitForTimeout(5000);
+        }
 
-      // Match EXACT article IDs we just published first so we NEVER mix in chapters from other stories!
-      const seriesPick = await page.evaluate(({ ids, maxCount }) => {
-        const cbs = [...document.querySelectorAll('input[name="articles"][type="checkbox"]')];
-        for (const c of cbs) {
-          if (c.checked) {
-            c.checked = false;
+        await page.goto(`${base}/partner/yield/series${seriesQDomain}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForTimeout(1600);
+
+        const rowCheckboxes = page.locator('input[name="articles"][type="checkbox"]');
+        await rowCheckboxes.first().waitFor({ state: 'visible', timeout: 15000 });
+        const totalRows = await rowCheckboxes.count();
+
+        // Match EXACT article IDs we just published first so we NEVER mix in chapters from other stories!
+        const seriesPick = await page.evaluate(({ ids, maxCount }) => {
+          const cbs = [...document.querySelectorAll('input[name="articles"][type="checkbox"]')];
+          for (const c of cbs) {
+            if (c.checked) {
+              c.checked = false;
+              c.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+          const idSet = new Set(ids);
+          let matched = [];
+          if (idSet.size > 0) {
+            matched = cbs.filter((c) => idSet.has(String(c.value || '').trim()));
+          }
+          let mode = 'exact_id';
+          if (matched.length === 0) {
+            mode = 'top_n';
+            matched = cbs.slice(0, maxCount);
+          } else if (matched.length > maxCount) {
+            matched = matched.slice(0, maxCount);
+          }
+          for (const c of matched) {
+            c.checked = true;
             c.dispatchEvent(new Event('change', { bubbles: true }));
           }
+          return { mode, picked: matched.length, values: matched.map((c) => String(c.value || '').trim()) };
+        }, { ids: [...targetArticleIds], maxCount: expectedCount });
+
+        if (seriesPick.mode === 'exact_id') {
+          onLog(`✅ Đã khóa chọn đúng ${seriesPick.picked} chương theo ID bài vừa đăng (không gộp lẫn truyện khác)!`);
+        } else {
+          onLog(`Đang chọn đúng ${seriesPick.picked} chương mới nhất để nối Chapter Links (tổng bảng: ${totalRows})...`);
         }
-        const idSet = new Set(ids);
-        let matched = [];
-        if (idSet.size > 0) {
-          matched = cbs.filter((c) => idSet.has(String(c.value || '').trim()));
+
+        let finalTitle = String(storyTitle || '').trim();
+        if (!finalTitle) {
+          const firstRowText = await page.locator('table tbody tr').first().innerText().catch(() => '');
+          finalTitle = firstRowText.split(/\r?\n/)[0].replace(/#\d+.*$/, '').trim().slice(0, 120) || 'Story';
         }
-        let mode = 'exact_id';
-        if (matched.length === 0) {
-          // Fallback: strictly top `maxCount` rows only
-          mode = 'top_n';
-          matched = cbs.slice(0, maxCount);
-        } else if (matched.length > maxCount) {
-          matched = matched.slice(0, maxCount);
+
+        const seriesTitleInp = page.locator('input[name="series_title"]').first();
+        await seriesTitleInp.waitFor({ state: 'visible', timeout: 10000 });
+        await seriesTitleInp.fill(finalTitle);
+        onLog(`Điền Series title: "${finalTitle}"`);
+
+        const previewBtn = page.getByRole('button', { name: /Preview chapter links/i }).first();
+        await previewBtn.click({ noWaitAfter: true, timeout: 30000 });
+        await page.waitForURL(/\/series\/preview/i, { timeout: 90000 });
+        await page.waitForTimeout(1800);
+
+        // Extract exact published Chapter 1 URL from Preview table's URL column
+        // IMPORTANT: (?![\d]) prevents matching "chapter-10" / "chapter-11" as Chapter 1!
+        publishedLinks.length = 0;
+        const linksOnPreview = await page.locator('table tbody tr a[href^="http"]').evaluateAll((els) => els.map((a) => a.href));
+        for (const u of linksOnPreview) {
+          if (!publishedLinks.includes(u)) publishedLinks.push(u);
         }
-        for (const c of matched) {
-          c.checked = true;
-          c.dispatchEvent(new Event('change', { bubbles: true }));
+        chap1Url = publishedLinks.find((u) => /chapter[-_]?1(?![\d])/i.test(u))
+          || publishedLinks.find((u) => /part[-_]?1(?![\d])/i.test(u))
+          || publishedLinks[0] || '';
+        onLog(`✅ Đã lấy Link Chương 1: ${chap1Url || '(chưa thấy)'}`);
+
+        const applyBtn = page.getByRole('button', { name: /Apply navigation/i });
+        await applyBtn.waitFor({ state: 'visible', timeout: 15000 });
+        onLog(`Đang bấm "Apply navigation"...`);
+        await applyBtn.click({ noWaitAfter: true, timeout: 30000 });
+
+        const applyStart = Date.now();
+        const maxApplyWaitMs = 180000;
+        let lastProgMsg = '';
+        let applyOutcome = 'timeout';
+        let applyMsg = '';
+
+        while (Date.now() - applyStart < maxApplyWaitMs) {
+          const st = await page.evaluate(() => {
+            const url = location.href || '';
+            const search = location.search || '';
+            const hasPass = Boolean(document.querySelector('input[type="password"]'));
+            const progEl = document.getElementById('yield-series-progress');
+            const progHidden = progEl ? progEl.hidden : true;
+            const progCls = progEl ? String(progEl.className || '') : '';
+            const progTxt = progEl ? (progEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            const bodyTxt = document.body?.innerText || '';
+            return { url, search, hasPass, progHidden, progCls, progTxt, bodyHasDone: /DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(bodyTxt) };
+          }).catch(() => ({ url: page.url(), search: '', hasPass: false, progHidden: true, progCls: '', progTxt: '', bodyHasDone: false }));
+
+          if (st.hasPass || /\/login/i.test(st.url)) {
+            applyOutcome = 'login_expired';
+            applyMsg = 'Phiên đăng nhập TTC Studio đã hết hạn khi nối chương.';
+            break;
+          }
+          if (st.progTxt && !st.progHidden && st.progTxt !== lastProgMsg) {
+            lastProgMsg = st.progTxt;
+            onLog(`TTC Chapter Links: ${st.progTxt.slice(0, 220)}`);
+          }
+          if (
+            /DONE/i.test(st.search)
+            || (/DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(st.progTxt) && !st.progCls.includes('warning'))
+            || (st.bodyHasDone && !/\/series\/preview/i.test(st.url))
+          ) {
+            applyOutcome = 'done';
+            applyMsg = st.progTxt;
+            break;
+          }
+          if (
+            (!st.progHidden && st.progCls.includes('warning') && st.progTxt)
+            || /chapter operation paused|resume paused|review required|unexpected batch progress|batch exceeded|not confirmed/i.test(st.progTxt)
+          ) {
+            applyMsg = st.progTxt || 'TTC Studio báo lỗi khi nối chương.';
+            const mPart = applyMsg.match(/Applied\s+(\d+)\s*\/\s*(\d+)/i);
+            applyOutcome = (mPart && Number(mPart[1]) > 0 && /review required/i.test(applyMsg)) ? 'partial' : 'error';
+            break;
+          }
+          await page.waitForTimeout(1000);
         }
-        return { mode, picked: matched.length, values: matched.map((c) => String(c.value || '').trim()) };
-      }, { ids: [...targetArticleIds], maxCount: expectedCount });
 
-      if (seriesPick.mode === 'exact_id') {
-        onLog(`✅ Đã khóa chọn đúng ${seriesPick.picked} chương theo ID bài vừa đăng (không gộp lẫn truyện khác)!`);
-      } else {
-        onLog(`Đang chọn đúng ${seriesPick.picked} chương mới nhất để nối Chapter Links (tổng bảng: ${totalRows})...`);
-      }
+        lastOutcome = applyOutcome;
+        lastErrMsg = applyMsg || lastProgMsg;
 
-      let finalTitle = String(storyTitle || '').trim();
-      if (!finalTitle) {
-        const firstRowText = await page.locator('table tbody tr').first().innerText().catch(() => '');
-        finalTitle = firstRowText.split(/\r?\n/)[0].replace(/#\d+.*$/, '').trim().slice(0, 120) || 'Story';
-      }
-
-      // Fill exact input[name="series_title"]
-      const seriesTitleInp = page.locator('input[name="series_title"]').first();
-      await seriesTitleInp.waitFor({ state: 'visible', timeout: 10000 });
-      await seriesTitleInp.fill(finalTitle);
-      onLog(`Điền Series title: "${finalTitle}"`);
-
-      // Click exact "Preview chapter links"
-      const previewBtn = page.getByRole('button', { name: /Preview chapter links/i }).first();
-      await previewBtn.click({ noWaitAfter: true, timeout: 30000 });
-      await page.waitForURL(/\/series\/preview/i, { timeout: 90000 });
-      await page.waitForTimeout(1200);
-
-      // Extract exact published Chapter 1 URL from Preview table's URL column
-      const linksOnPreview = await page.locator('table tbody tr a[href^="http"]').evaluateAll((els) => els.map((a) => a.href));
-      for (const u of linksOnPreview) {
-        if (!publishedLinks.includes(u)) publishedLinks.push(u);
-      }
-      chap1Url = publishedLinks.find((u) => /chapter[-_]?1/i.test(u)) || publishedLinks[0] || '';
-      onLog(`✅ Đã lấy Link Chương 1: ${chap1Url || '(chưa thấy)'}`);
-
-      // Click "Apply navigation to N articles"
-      const applyBtn = page.getByRole('button', { name: /Apply navigation/i });
-      await applyBtn.waitFor({ state: 'visible', timeout: 15000 });
-      onLog(`Đang bấm "Apply navigation"...`);
-      await applyBtn.click({ noWaitAfter: true, timeout: 30000 });
-
-      // Wait smartly for TTC Studio's batch Apply navigation (#yield-series-progress + URL + error states)
-      const applyStart = Date.now();
-      const maxApplyWaitMs = 180000;
-      let lastProgMsg = '';
-      let applyOutcome = 'timeout';
-      let applyMsg = '';
-
-      while (Date.now() - applyStart < maxApplyWaitMs) {
-        const st = await page.evaluate(() => {
-          const url = location.href || '';
-          const search = location.search || '';
-          const hasPass = Boolean(document.querySelector('input[type="password"]'));
-          const progEl = document.getElementById('yield-series-progress');
-          const progHidden = progEl ? progEl.hidden : true;
-          const progCls = progEl ? String(progEl.className || '') : '';
-          const progTxt = progEl ? (progEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-          const bodyTxt = document.body?.innerText || '';
-          return { url, search, hasPass, progHidden, progCls, progTxt, bodyHasDone: /DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(bodyTxt) };
-        }).catch(() => ({ url: page.url(), search: '', hasPass: false, progHidden: true, progCls: '', progTxt: '', bodyHasDone: false }));
-
-        if (st.hasPass || /\/login/i.test(st.url)) {
-          applyOutcome = 'login_expired';
-          applyMsg = 'Phiên đăng nhập TTC Studio đã hết hạn khi nối chương.';
+        if (applyOutcome === 'done') {
+          onLog('✅ Đã nối Chapter Links xong!');
+          seriesDone = true;
           break;
         }
-        if (st.progTxt && !st.progHidden && st.progTxt !== lastProgMsg) {
-          lastProgMsg = st.progTxt;
-          onLog(`TTC Chapter Links: ${st.progTxt.slice(0, 220)}`);
+        if (applyOutcome === 'partial') {
+          const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
+          fs.mkdirSync(path.dirname(errShot), { recursive: true });
+          await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
+          onLog(`⚠️ TTC nối chương một phần (giữ nguyên Link Chap 1 đã publish): ${applyMsg.slice(0, 240)}`);
+          return {
+            ok: true,
+            partial: true,
+            warning: applyMsg.slice(0, 240),
+            chap1Url,
+            publishedLinks,
+            count: expectedCount,
+          };
         }
-        // Success detection (matches BOTH "DONE ✓ N chapters linked" AND redirected "?notice=DONE:...")
-        if (
-          /DONE/i.test(st.search)
-          || (/DONE\s*[:✓✔]|chapters\s+linked|chapter\s+links\s+applied|applied\s+and\s+verified|chapter\s+links\s+updated/i.test(st.progTxt) && !st.progCls.includes('warning'))
-          || (st.bodyHasDone && !/\/series\/preview/i.test(st.url))
-        ) {
-          applyOutcome = 'done';
-          applyMsg = st.progTxt;
-          break;
+        if (applyOutcome === 'login_expired') {
+          throw new Error(applyMsg);
         }
-        // Immediate error / pause / partial detection (stops in ~1s instead of hanging 150s!)
-        if (
-          (!st.progHidden && st.progCls.includes('warning') && st.progTxt)
-          || /chapter operation paused|resume paused|review required|unexpected batch progress|batch exceeded|not confirmed/i.test(st.progTxt)
-        ) {
-          applyMsg = st.progTxt || 'TTC Studio báo lỗi khi nối chương.';
-          const mPart = applyMsg.match(/Applied\s+(\d+)\s*\/\s*(\d+)/i);
-          applyOutcome = (mPart && Number(mPart[1]) > 0 && /review required/i.test(applyMsg)) ? 'partial' : 'error';
-          break;
+        // Retry ONCE if TTC reported SERIES_APPLY_SOURCE_CHANGED (freshly published articles still syncing)
+        if (seriesAttempt < maxSeriesAttempts && /SERIES_APPLY_SOURCE_CHANGED/i.test(applyMsg)) {
+          continue;
         }
-        await page.waitForTimeout(1000);
+        break;
       }
 
-      if (applyOutcome === 'done') {
-        onLog('✅ Đã nối Chapter Links xong!');
-      } else if (applyOutcome === 'partial') {
-        const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
-        fs.mkdirSync(path.dirname(errShot), { recursive: true });
-        await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
-        onLog(`⚠️ TTC nối chương một phần (giữ nguyên Link Chap 1 đã publish): ${applyMsg.slice(0, 240)}`);
-        return {
-          ok: true,
-          partial: true,
-          warning: applyMsg.slice(0, 240),
-          chap1Url,
-          publishedLinks,
-          count: expectedCount,
-        };
-      } else if (applyOutcome === 'login_expired') {
-        throw new Error(applyMsg);
-      } else {
+      if (!seriesDone) {
         const errShot = path.join(__dirname, 'outputs', 'ttc_error.png');
         fs.mkdirSync(path.dirname(errShot), { recursive: true });
         await page.screenshot({ path: errShot, fullPage: false }).catch(() => {});
         const chapHint = chap1Url ? ` (Link Chap 1 đã publish: ${chap1Url})` : '';
-        if (applyOutcome === 'error') {
-          throw new Error(`TTC Studio dừng khi nối Chapter Links: ${applyMsg.slice(0, 240)}${chapHint}`);
+        if (lastOutcome === 'error') {
+          throw new Error(`TTC Studio dừng khi nối Chapter Links: ${lastErrMsg.slice(0, 240)}${chapHint}`);
         }
-        throw new Error(`TTC Studio chờ quá 180s ở bước Apply navigation${lastProgMsg ? ` (cuối: "${lastProgMsg.slice(0, 180)}")` : ''}${chapHint}`);
+        throw new Error(`TTC Studio chờ quá 180s ở bước Apply navigation${lastErrMsg ? ` (cuối: "${lastErrMsg.slice(0, 180)}")` : ''}${chapHint}`);
       }
     } else {
       const firstViewHref = await page.locator('table tbody tr').first().locator('a[href^="http"]').first().getAttribute('href').catch(() => '');

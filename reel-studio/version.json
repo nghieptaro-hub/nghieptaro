@@ -1,6 +1,6 @@
 {
-    "version":  "1.4.0",
-    "note":  "Them Danh sach Page chan toan he thong (blocked_pages.json): khi xoa bat ky Page nao (le / da tich / Mat-0 view), tool tu dong luu chan chung cho TAT CA VIA (ke ca VIA moi thay the sau nay khi VIA cu die). Tu loc bo khi Nap Page tu Sheet, khoa an toan khi Dispatch, va co nut \u0027🚫 Chan (N)\u0027 de xem/bo chan bat cu luc nao.",
+    "version":  "1.4.1",
+    "note":  "Sua 2 loi tren TTC Studio Chapter Links: (1) tang thoi gian cho sau khi Publish (4.5s voi bai \u003e=5 chuong) va tu dong thu tao Preview \u0026 noi chuong lai 1 lan neu TTC bao SERIES_APPLY_SOURCE_CHANGED; (2) sua regex lay Link Chap 1 khong con nhan nham chapter-10 / chapter-11.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
