@@ -1826,6 +1826,7 @@
           <select id="kcBatchFilter"><option value="">Mọi Lô (Batch)</option></select>
           <button type="button" class="btn-sm" id="btnKcSelAll">Chọn tất cả (0)</button>
           <button type="button" class="btn-sm" id="btnKcSelUsed">Chọn Đã dùng</button>
+          <button type="button" class="btn-sm" id="btnKcCloneSelected" style="display:none;border-color:rgba(139,92,246,.55);color:#ddd6fe;background:rgba(139,92,246,.14);font-weight:600;" title="Nhân bản hàng loạt các video đã tích chọn sang Preset khác (giữ nguyên Caption, báo đã cào &amp; Link Chap 1, tự gom trùng theo video gốc)">🎨 Nhân bản đã chọn (0)</button>
           <button type="button" class="btn-sm" id="btnKcDelSelected" style="display:none;border-color:rgba(239,68,68,.55);color:#fca5a5;background:rgba(239,68,68,.12);font-weight:600;" title="Xóa toàn bộ các mục đang tích chọn khỏi Kho Content (file .mp4 trên ổ đĩa vẫn giữ nguyên)">🗑 Xóa đã chọn (0)</button>
           <button type="button" class="btn-sm" id="btnKcCopyVidPaths" title="Copy toàn bộ đường dẫn video đã chọn (hoặc đang lọc) để dán vào cột Link File">⧉ Copy link video</button>
           <button type="button" class="btn-sm" id="btnExportCsv" title="Xuất file CSV nhanh">.CSV</button>
@@ -2167,6 +2168,7 @@
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                 <button type="button" class="btn-sm" id="btnFbImportSheetPages" style="border-color:#0ea5e9;color:#7dd3fc;">📥 Nạp Page từ Sheet</button>
+                <button type="button" class="btn-sm" id="btnFbImportViaPages" title="Quét ẩn danh sách toàn bộ Page mà VIA đang chọn quản lý trực tiếp trên Facebook (không cần Google Sheet)" style="border-color:#10b981;color:#6ee7b7;">👤 Nạp Page từ VIA</button>
                 <button type="button" class="btn-sm" id="btnFbPastePages">📋 Dán list Page</button>
                 <button type="button" class="btn-sm" id="btnFbPagesAll">✓ Hết (lọc)</button>
                 <button type="button" class="btn-sm" id="btnFbPagesNone">Bỏ (lọc)</button>
@@ -2324,9 +2326,27 @@
         </span>
       </div>
       <div id="clonePresetList" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
-      <div class="field" style="margin-bottom:12px;">
-        <label class="lbl">Dự án đích (để phân loại)</label>
-        <select id="cloneTargetProj"><option value="">Chưa phân loại</option></select>
+      <label id="cloneSkipExistingWrap" style="display:none;align-items:center;gap:7px;font-size:11.5px;color:#cbd5e1;margin-bottom:10px;cursor:pointer;user-select:none;">
+        <input type="checkbox" id="cloneSkipExisting" checked style="width:auto;margin:0;" />
+        <span>Bỏ qua Preset đã có sẵn của từng video (tránh render trùng)</span>
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 140px;gap:10px;margin-bottom:12px;">
+        <div class="field" style="margin-bottom:0;">
+          <label class="lbl">Dự án đích (để phân loại)</label>
+          <select id="cloneTargetProj"><option value="">Chưa phân loại</option></select>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label class="lbl">Số luồng song song</label>
+          <select id="cloneConcurrency">
+            <option value="1">1 luồng</option>
+            <option value="2">2 luồng</option>
+            <option value="3">3 luồng</option>
+            <option value="4" selected>4 luồng</option>
+            <option value="5">5 luồng</option>
+            <option value="6">6 luồng</option>
+            <option value="8">8 luồng</option>
+          </select>
+        </div>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button type="button" class="btn-sm" id="btnCancelCloneModal">Hủy</button>
@@ -2446,6 +2466,7 @@
         <div style="min-width:0;">
           <b id="fbPvTitle" style="font-size:15px;display:block;">📺 Video đã đăng của Page</b>
           <div id="fbPvSub" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:680px;"></div>
+          <div id="fbPvStatsBar" style="display:none;margin-top:4px;font-size:11px;color:#cbd5e1;display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn-sm" id="btnFbPvScan" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Quét Reels trên Page</button>
@@ -4515,6 +4536,7 @@
                 ${ttcRetryEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlTtcRetryAll" data-pljid="${esc(job.id)}" data-count="${ttcRetryEligible.length}" title="Xếp hàng đăng TTC Studio tuần tự cho toàn bộ bài lỗi/chưa có Link Chap 1 (dùng 1 phiên Chrome ấm, tự đăng nhập lại nếu đã lưu Email/MK)" style="background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:600;">${ttcRetryBtnLabel}</button>` : ''}
                 ${ttcBusyCount > 0 ? `<button type="button" class="btn-sm" disabled style="background:#6d28d9;border-color:#8b5cf6;color:#fff;opacity:0.85;">⏳ Đang đăng TTC (${ttcBusyCount})...</button>` : ''}
                 ${job.status === 'running' ? `<button type="button" class="btn-sm" id="btnPauseActive" style="background:rgba(217,119,6,.22);border-color:#f59e0b;color:#fde68a;font-weight:600;" title="Tạm dừng — tác vụ đang chạy dở sẽ xong gọn rồi chờ bạn bấm Tiếp tục">⏸ Tạm dừng</button>` : ''}
+                ${canResumeJob && job.status !== 'paused' ? `<select id="selResumeConc" title="Chọn số luồng song song khi chạy tiếp" style="width:auto;padding:4px 6px;font-size:11.5px;border-radius:7px;">${[1,2,3,4,5,6,8].map((n) => `<option value="${n}" ${n === (job.concurrency || 2) ? 'selected' : ''}>${n} luồng</option>`).join('')}</select>` : ''}
                 ${canResumeJob ? `<button type="button" class="btn-green btn-sm" id="btnResumeActive" style="font-weight:600;" title="Tiếp tục chạy phần còn lại (giữ nguyên toàn bộ video đã xong!)">▶ Tiếp tục${unfinishedCount > 0 ? ` (${unfinishedCount} còn lại)` : ''}</button>` : ''}
                 ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="btn-red btn-sm" id="btnCancelActive">■ Hủy Job</button>` : ''}
                 <button type="button" class="btn-sm" id="btnPlOpenDir">📁 Thư mục xuất</button>
@@ -4534,9 +4556,15 @@
           .catch((e) => toast(e.message, true));
       }
       if ($('btnResumeActive')) {
-        $('btnResumeActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/resume`, { method: 'POST' })
-          .then((r) => toast(r.resumed === 'live' ? '▶ Đã tiếp tục chạy job!' : `▶ Đang chạy tiếp ${r.unfinished || ''} mục còn lại (bỏ qua bài đã xong)!`))
-          .catch((e) => toast(e.message, true));
+        $('btnResumeActive').onclick = () => {
+          const concVal = $('selResumeConc') ? Number($('selResumeConc').value || job.concurrency || 2) : undefined;
+          return api(`/api/jobs/${encodeURIComponent(job.id)}/resume`, {
+            method: 'POST',
+            body: JSON.stringify(concVal ? { concurrency: concVal } : {}),
+          })
+            .then((r) => toast(r.resumed === 'live' ? '▶ Đã tiếp tục chạy job!' : `▶ Đang chạy tiếp ${r.unfinished || ''} mục còn lại (${r.concurrency || concVal || job.concurrency || 2} luồng)!`))
+            .catch((e) => toast(e.message, true));
+        };
       }
       if ($('btnCancelActive')) {
         $('btnCancelActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).then(() => toast('Đã gửi lệnh hủy job!'));
@@ -4845,6 +4873,10 @@
       // Filter list & selection button
       const filtered = getFilteredKcItems();
       $('btnKcSelAll').textContent = kcSelected.size > 0 ? `Bỏ chọn (${kcSelected.size})` : `Chọn tất cả (${filtered.length})`;
+      if ($('btnKcCloneSelected')) {
+        $('btnKcCloneSelected').style.display = kcSelected.size > 0 ? 'inline-flex' : 'none';
+        $('btnKcCloneSelected').textContent = `🎨 Nhân bản đã chọn (${kcSelected.size})`;
+      }
       if ($('btnKcDelSelected')) {
         $('btnKcDelSelected').style.display = kcSelected.size > 0 ? 'inline-flex' : 'none';
         $('btnKcDelSelected').textContent = `🗑 Xóa đã chọn (${kcSelected.size})`;
@@ -5116,13 +5148,41 @@
     let cloneSrcItem = null;
     let clonePickedIds = new Set();
 
+    let cloneBulkSources = null; // null = single mode, array = bulk unique source items
+    function getUniqueCloneSources(itemsList) {
+      const seen = new Set();
+      const out = [];
+      for (const it of itemsList) {
+        if (!it || (!it.hasSourceVideo && !it.hasVideo)) continue;
+        const rKey = String(it.reelId || it.reelUrl || it.outputPath || it.itemId).trim();
+        if (seen.has(rKey)) continue;
+        seen.add(rKey);
+        out.push({ ...it, _rKey: rKey });
+      }
+      return out;
+    }
+    function calcBulkCloneTotal() {
+      if (!cloneBulkSources) return clonePickedIds.size;
+      const skipEx = Boolean($('cloneSkipExisting')?.checked);
+      let total = 0;
+      for (const u of cloneBulkSources) {
+        for (const pid of clonePickedIds) {
+          if (skipEx && u._usedPresetIds.has(pid)) continue;
+          total++;
+        }
+      }
+      return total;
+    }
     function updateCloneCountBtn() {
-      $('btnRunClonePresets').textContent = `🚀 Render ${clonePickedIds.size} biến thể`;
-      $('btnRunClonePresets').disabled = clonePickedIds.size === 0;
+      const total = calcBulkCloneTotal();
+      $('btnRunClonePresets').textContent = `🚀 Render ${total} biến thể`;
+      $('btnRunClonePresets').disabled = total === 0 || clonePickedIds.size === 0;
     }
     function openClonePresetModal(it) {
+      cloneBulkSources = null;
       cloneSrcItem = it;
       clonePickedIds = new Set();
+      if ($('cloneSkipExistingWrap')) $('cloneSkipExistingWrap').style.display = 'none';
       // Find presets already rendered for this exact reelId (so we highlight them & pre-check unused ones!)
       const usedPresetIds = new Set(
         kcItems
@@ -5159,6 +5219,57 @@
       updateCloneCountBtn();
       $('clonePresetModal').classList.add('open');
     }
+    function openBulkClonePresetModal(selectedItems) {
+      const uniq = getUniqueCloneSources(selectedItems);
+      if (uniq.length === 0) return toast('Các mục đã chọn chưa có file video nguồn để nhân bản!', true);
+      for (const u of uniq) {
+        u._usedPresetIds = new Set(
+          kcItems
+            .filter((x) => u.reelId && x.reelId === u.reelId && x.hasVideo)
+            .map((x) => x.presetId)
+        );
+        if (u.presetId) u._usedPresetIds.add(u.presetId);
+      }
+      cloneSrcItem = null;
+      cloneBulkSources = uniq;
+      clonePickedIds = new Set();
+      if ($('cloneSkipExistingWrap')) {
+        $('cloneSkipExistingWrap').style.display = 'flex';
+        $('cloneSkipExisting').checked = true;
+      }
+      for (const pr of presets) {
+        const missingCnt = uniq.filter((u) => !u._usedPresetIds.has(pr.id)).length;
+        if (missingCnt > 0) clonePickedIds.add(pr.id);
+      }
+      const noSrcCnt = uniq.filter((u) => !u.hasSourceVideo).length;
+      $('cloneSrcInfo').innerHTML = `
+        <div style="font-size:12px;line-height:1.45;color:#e2e8f0;width:100%;">
+          <div>Đã chọn <b style="color:#a5b4fc;">${selectedItems.length}</b> mục → Tự gom thành <b style="color:#34d399;">${uniq.length} video gốc duy nhất</b> (tránh nhân bản trùng).</div>
+          ${noSrcCnt > 0 ? `<div style="font-size:11px;color:#fbbf24;margin-top:2px;">⚠ ${noSrcCnt} video sẽ render từ file đã xuất (không còn video gốc).</div>` : ''}
+        </div>
+      `;
+      $('clonePresetList').innerHTML = presets.map((pr) => {
+        const missingCnt = uniq.filter((u) => !u._usedPresetIds.has(pr.id)).length;
+        const badge = missingCnt === uniq.length
+          ? `<span class="badge b-ok" style="font-size:9.5px;margin-left:4px;">Mới (${missingCnt})</span>`
+          : (missingCnt === 0
+            ? `<span class="badge b-idle" style="font-size:9.5px;margin-left:4px;">Đã có hết</span>`
+            : `<span class="badge b-warn" style="font-size:9.5px;margin-left:4px;">Thiếu ${missingCnt}/${uniq.length}</span>`);
+        return `
+          <label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(30,41,59,.55);border:1px solid ${clonePickedIds.has(pr.id) ? '#6366f1' : 'var(--border)'};cursor:pointer;font-size:12.5px;">
+            <input type="checkbox" class="clone-pr-chk" value="${esc(pr.id)}" ${clonePickedIds.has(pr.id) ? 'checked' : ''} />
+            <div style="flex:1;min-width:0;">
+              <b style="color:#f1f5f9;">${esc(pr.name)}</b> ${badge}
+              <div style="font-size:10.5px;color:#94a3b8;">Zoom ${pr.zoomPct || 110}% · ${pr.speed || 1}x${pr.lutName ? ' · ' + esc(pr.lutName) : ''}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+      const selP = $('cloneTargetProj');
+      selP.innerHTML = `<option value="">Giữ nguyên dự án từng video</option>` + (kcProjects || []).map((pr) => `<option value="${esc(pr)}">${esc(pr)}</option>`).join('');
+      updateCloneCountBtn();
+      $('clonePresetModal').classList.add('open');
+    }
     const closeCloneModal = () => $('clonePresetModal').classList.remove('open');
     $('btnCloseCloneModal').addEventListener('click', closeCloneModal);
     $('btnCancelCloneModal').addEventListener('click', closeCloneModal);
@@ -5181,9 +5292,39 @@
       document.querySelectorAll('.clone-pr-chk').forEach((c) => { c.checked = false; c.closest('label').style.borderColor = 'var(--border)'; });
       updateCloneCountBtn();
     });
+    if ($('cloneSkipExisting')) $('cloneSkipExisting').addEventListener('change', updateCloneCountBtn);
     $('btnRunClonePresets').addEventListener('click', async () => {
-      if (!cloneSrcItem || clonePickedIds.size === 0) return;
+      if (clonePickedIds.size === 0) return;
       const btn = $('btnRunClonePresets');
+      if (cloneBulkSources && cloneBulkSources.length > 0) {
+        btn.disabled = true; btn.textContent = '⏳ Đang tạo lệnh nhân bản...';
+        try {
+          const payload = {
+            itemIds: cloneBulkSources.map((x) => x.itemId),
+            presetIds: [...clonePickedIds],
+            skipExisting: Boolean($('cloneSkipExisting')?.checked),
+            concurrency: Number($('cloneConcurrency')?.value || 4),
+          };
+          const tp = $('cloneTargetProj').value;
+          if (tp) payload.targetProject = tp;
+          const res = await api('/api/contents/bulk-rerender-presets', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          closeCloneModal();
+          kcSelected.clear();
+          renderKhoContent();
+          plActiveJobId = res.job?.id || plActiveJobId;
+          const skipNote = res.skippedExistingCount ? ` (bỏ qua ${res.skippedExistingCount} đã có)` : '';
+          toast(`🎨 Đang render thêm ${res.count} biến thể từ ${res.uniqueReelsCount} video gốc${skipNote}! Xem tiến độ bên Auto Pipeline.`);
+          setTimeout(() => { if (typeof loadContents === 'function') loadContents(); }, 2500);
+        } catch (err) {
+          toast(err.message, true);
+          updateCloneCountBtn();
+        }
+        return;
+      }
+      if (!cloneSrcItem) return;
       btn.disabled = true; btn.textContent = '⏳ Đang tạo lệnh render...';
       try {
         const res = await api(`/api/contents/${encodeURIComponent(cloneSrcItem.itemId)}/rerender-presets`, {
@@ -5191,6 +5332,7 @@
           body: JSON.stringify({
             presetIds: [...clonePickedIds],
             targetProject: $('cloneTargetProj').value || '',
+            concurrency: Number($('cloneConcurrency')?.value || 4),
           }),
         });
         closeCloneModal();
@@ -5227,6 +5369,13 @@
       kcItems.filter((it) => it.contentStatus === 'used').forEach((it) => kcSelected.add(it.itemId));
       renderKhoContent();
     });
+    if ($('btnKcCloneSelected')) {
+      $('btnKcCloneSelected').addEventListener('click', () => {
+        const picked = kcItems.filter((it) => kcSelected.has(it.itemId));
+        if (picked.length === 0) return toast('Chưa tích chọn video nào!', true);
+        openBulkClonePresetModal(picked);
+      });
+    }
     if ($('btnKcDelSelected')) {
       $('btnKcDelSelected').addEventListener('click', async () => {
         const ids = [...kcSelected];
@@ -6654,6 +6803,32 @@
       finally { $('btnFbImportSheetPages').disabled = false; }
     });
 
+    if ($('btnFbImportViaPages')) {
+      $('btnFbImportViaPages').addEventListener('click', async () => {
+        if (!fbCurrentPageAcc) return;
+        const btn = $('btnFbImportViaPages');
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang quét VIA...';
+        try {
+          const res = await api(`/api/poster/accounts/${encodeURIComponent(fbCurrentPageAcc)}/import-via-pages`, { method: 'POST' });
+          fbPostPagesByAcc[fbCurrentPageAcc] = res.pages || [];
+          for (const pg of (res.pages || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
+          const accObj = fbPostAccounts.find((x) => x.name === fbCurrentPageAcc);
+          if (accObj) accObj.savedPagesCount = res.count ?? (res.pages || []).length;
+          renderFbPostAccounts();
+          renderFbPostPages();
+          renderFbViaTabs();
+          const skipNote = res.blockedSkipped > 0 ? ` · bỏ ${res.blockedSkipped} Page chặn` : '';
+          toast(`👤 Đã quét ${res.found || 0} Page từ ${fbCurrentPageAcc} (+${res.added || 0} mới, tổng ${res.count || 0}${skipNote})!`);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '👤 Nạp Page từ VIA';
+        }
+      });
+    }
+
     $('btnFbPastePages').addEventListener('click', () => {
       if (!fbCurrentPageAcc) return;
       $('fbPastePagesAccName').textContent = fbCurrentPageAcc;
@@ -7354,12 +7529,78 @@
       }).join('');
     }
 
+    function renderFbPvStatsBar(pageUrl, accountName) {
+      const bar = $('fbPvStatsBar');
+      if (!bar) return;
+      const meta = typeof findFbPageMeta === 'function' ? findFbPageMeta(accountName, pageUrl) : null;
+      if (!meta || (!meta.maxViews && !(meta.recentLabels || []).length)) {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+      }
+      const recent = Array.isArray(meta.recentLabels) && meta.recentLabels.length > 0 ? meta.recentLabels.join(' · ') : '—';
+      const maxTxt = meta.maxViews > 0 ? fmtFbViews(meta.maxViews) : '—';
+      const avgTxt = meta.avgViews !== null && meta.avgViews !== undefined && meta.avgViews > 0 ? fmtFbViews(meta.avgViews) : '—';
+      const ageTxt = fmtFbAgeShort(meta.lastPostHoursAgo);
+      const badge = (meta.maxViews >= 10000 || (meta.avgViews || 0) >= 5000)
+        ? '<span class="badge b-err" style="font-size:9.5px;">🔥🔥 Nổ</span>'
+        : ((meta.maxViews >= 1000 || (meta.avgViews || 0) >= 500)
+          ? '<span class="badge b-warn" style="font-size:9.5px;">🔥 Lên</span>'
+          : (meta.maxViews >= 150 ? '<span class="badge b-run" style="font-size:9.5px;">⚡ Reach</span>' : ''));
+      bar.style.display = 'flex';
+      bar.innerHTML = [
+        `<span>3 bài gần: <b style="color:#f8fafc;">${esc(recent)}</b></span>`,
+        `<span>· Max: <b style="color:#fbbf24;">${esc(maxTxt)}</b> ${badge}</span>`,
+        `<span>· TB: <b style="color:#e2e8f0;">${esc(avgTxt)}</b></span>`,
+        ageTxt ? `<span>· Cuối: <b style="color:#34d399;">${esc(ageTxt)}</b></span>` : '',
+      ].filter(Boolean).join(' ');
+    }
+
+    let _fbPvScanningUrl = '';
+    async function runFbPvScan({ silent = false } = {}) {
+      if (!fbPvPageUrl) return;
+      const targetUrl = fbPvPageUrl;
+      const targetAcc = fbPvAccount;
+      if (_fbPvScanningUrl === targetUrl) return;
+      _fbPvScanningUrl = targetUrl;
+      const b = $('btnFbPvScan');
+      b.disabled = true; b.textContent = '⏳ Đang quét view...';
+      if (!$('fbPvScanGrid').querySelector('img')) {
+        $('fbPvScanMeta').textContent = 'Đang tự động quét lượt view Reels mới nhất trên Facebook...';
+        $('fbPvScanGrid').innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#7dd3fc;padding:12px;text-align:center;">⏳ Đang quét ẩn tab Reels của Page để lấy lượt view...</div>`;
+      }
+      try {
+        const res = await api('/api/poster/pages/scan-reels', {
+          method: 'POST',
+          body: JSON.stringify({ pageUrl: targetUrl, accountName: targetAcc, maxReels: 12 }),
+        });
+        if (fbPvPageUrl === targetUrl) {
+          renderFbPvScan(res);
+          if (!silent) toast(`Đã quét ${(res.reels || []).length} Reels trên Page!`);
+        }
+      } catch (err) {
+        if (fbPvPageUrl === targetUrl) {
+          if (!silent) toast(err.message, true);
+          else {
+            $('fbPvScanMeta').textContent = `Không tự quét được: ${err.message}`;
+            if (!$('fbPvScanGrid').querySelector('img')) {
+              $('fbPvScanGrid').innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#fbbf24;padding:12px;text-align:center;">${esc(err.message)}</div>`;
+            }
+          }
+        }
+      } finally {
+        if (_fbPvScanningUrl === targetUrl) _fbPvScanningUrl = '';
+        b.disabled = false; b.textContent = '🔎 Quét Reels trên Page';
+      }
+    }
+
     async function openFbPageVideos(pageUrl, accountName = '', pageName = '') {
       fbPvPageUrl = pageUrl;
       fbPvAccount = accountName || fbCurrentPageAcc || '';
       fbPvPageName = pageName || '';
       $('fbPvTitle').textContent = `📺 Video đã đăng — ${pageName || pageUrl}`;
       $('fbPvSub').textContent = pageUrl;
+      renderFbPvStatsBar(pageUrl, fbPvAccount);
       $('fbPvHistList').innerHTML = `<div style="font-size:12px;color:var(--muted);padding:10px;">Đang tải...</div>`;
       $('fbPvScanGrid').innerHTML = '';
       $('fbPageVidModal').classList.add('open');
@@ -7367,30 +7608,21 @@
         const res = await api(`/api/poster/pages/history?pageUrl=${encodeURIComponent(pageUrl)}`);
         fbPvHistory = res.history || [];
         renderFbPvHistory();
-        renderFbPvScan(res.cachedScan || null);
+        const cached = res.cachedScan || null;
+        renderFbPvScan(cached);
+        // Auto-scan live views if no cache or cache older than 30 min
+        const staleMs = 30 * 60 * 1000;
+        const cacheAge = cached?.scannedAt ? (Date.now() - (Date.parse(cached.scannedAt) || 0)) : Infinity;
+        if (fbPvPageUrl === pageUrl && (!cached || !(cached.reels || []).length || cacheAge > staleMs)) {
+          runFbPvScan({ silent: true });
+        }
       } catch (err) {
         toast(err.message, true);
       }
     }
     $('btnCloseFbPvModal').addEventListener('click', () => $('fbPageVidModal').classList.remove('open'));
     $('fbPageVidModal').addEventListener('click', (e) => { if (e.target === $('fbPageVidModal')) $('fbPageVidModal').classList.remove('open'); });
-    $('btnFbPvScan').addEventListener('click', async () => {
-      if (!fbPvPageUrl) return;
-      const b = $('btnFbPvScan');
-      b.disabled = true; b.textContent = '⏳ Đang quét ẩn...';
-      try {
-        const res = await api('/api/poster/pages/scan-reels', {
-          method: 'POST',
-          body: JSON.stringify({ pageUrl: fbPvPageUrl, accountName: fbPvAccount, maxReels: 12 }),
-        });
-        renderFbPvScan(res);
-        toast(`Đã quét ${(res.reels || []).length} Reels trên Page!`);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        b.disabled = false; b.textContent = '🔎 Quét Reels trên Page';
-      }
-    });
+    $('btnFbPvScan').addEventListener('click', () => runFbPvScan({ silent: false }));
     $('fbPageVidModal').addEventListener('click', async (e) => {
       const play = e.target.closest('[data-fbpvplay]');
       if (play) {

@@ -1,6 +1,6 @@
 {
-    "version":  "1.6.6",
-    "note":  "Hien thi day du cot bao cao Page (3 bai gan nhat, Max View kem badge ⚡ Reach / 🔥 Len / 🔥🔥 No, TB View, Cach bai cuoi, TT) ngay ben ngoai muc A. PAGE DICH de check & chon dang lai nhanh.",
+    "version":  "1.7.2",
+    "note":  "Tu dong bam nut 'Use Page' / 'Su dung Trang' (cung 'Continue', 'Done', 'Skip', 'Bo qua') tren popup 'Welcome to your new Page!' cua Facebook de khong phai bam tay.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

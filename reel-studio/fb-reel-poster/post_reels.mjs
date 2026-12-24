@@ -314,9 +314,9 @@ async function dismissAnnouncementPopups(page) {
       if (!txt) continue;
       // Never touch the composer dialog itself!
       if (/Create post|Create reel|Tạo bài viết|Tạo thước phim|Uploaded media|Your reel is safe/i.test(txt)) continue;
-      if (!/Page Published|Trang đã được đăng|reviewing your appeal|has been published|Welcome to your new Page|Chào mừng đến với Trang|Now you're managing|Bạn hiện đang quản lý/i.test(txt)) continue;
-      const closeBtn = d.querySelector('[aria-label="Close"], [aria-label="Đóng"]')
-        || [...d.querySelectorAll('button, [role="button"]')].find((b) => /^(Close|Đóng|OK|Got it|Đã hiểu|Not now|Lúc khác)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim()));
+      if (!/Page Published|Trang đã được đăng|reviewing your appeal|has been published|Welcome to your new Page|Chào mừng đến với Trang|Now you're managing|Bạn hiện đang quản lý|You are now acting as/i.test(txt)) continue;
+      const closeBtn = [...d.querySelectorAll('button, [role="button"]')].find((b) => /^(Use Page|Use this Page|Sử dụng Trang|Sử dụng Trang này|Continue|Tiếp tục|Done|Xong|Skip|Bỏ qua|Close|Đóng|OK|Got it|Đã hiểu|Not now|Lúc khác)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim()))
+        || d.querySelector('[aria-label="Close"], [aria-label="Đóng"]');
       if (closeBtn) {
         closeBtn.click();
         return txt.slice(0, 60).replace(/\s+/g, ' ');
@@ -422,11 +422,13 @@ async function switchIntoPageIfNeeded(page) {
 }
 
 async function openCreatePostAndAttachVideo(page, videoPath) {
+  await dismissAnnouncementPopups(page);
   const composerTrigger = page.locator(
     '[role="button"]:has-text("What\'s on your mind"), [role="button"]:has-text("Bạn đang nghĩ gì")'
   ).first();
 
   await composerTrigger.waitFor({ state: 'visible', timeout: 25000 });
+  await dismissAnnouncementPopups(page);
   await composerTrigger.click();
 
   // Facebook uses either a modal dialog (Flow A) OR a full-page Create post / Create reel composer (Flow B/C).

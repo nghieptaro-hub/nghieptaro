@@ -382,6 +382,233 @@ export async function importPagesFromSheet(name) {
   return { pages: getSavedPagesForAccount(name), blockedSkipped };
 }
 
+function parseProxyForScan(rawProxy) {
+  let s = String(rawProxy || '').trim();
+  if (!s) return null;
+  if (!/^[a-z0-9]+:\/\//i.test(s)) {
+    const parts = s.split(':');
+    if (parts.length === 4) s = `http://${parts[2]}:${parts[3]}@${parts[0]}:${parts[1]}`;
+    else s = `http://${s}`;
+  }
+  try {
+    const u = new URL(s);
+    if (!['http:', 'https:', 'socks5:', 'socks4:'].includes(u.protocol.toLowerCase())) return null;
+    if (!u.hostname || !u.port) return null;
+    const cfg = { server: `${u.protocol}//${u.hostname}:${u.port}` };
+    if (u.username) cfg.username = decodeURIComponent(u.username);
+    if (u.password) cfg.password = decodeURIComponent(u.password);
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scan Facebook Pages managed by a logged-in VIA profile directly (no Google Sheet needed).
+ * Runs headless with the VIA's own Chrome profile & proxy, skips blocked pages, and merges cleanly.
+ */
+export async function importPagesFromVia(name, { onLog = () => {} } = {}) {
+  if (activeWorkers.has(name)) {
+    throw new Error(`Nick "${name}" đang chạy tự động — hãy bấm "■ Dừng" trước khi nạp Page từ VIA.`);
+  }
+  const acc = loadPosterAccounts().find((a) => a.name === name);
+  if (!acc) throw new Error(`Không tìm thấy nick "${name}".`);
+  const profDir = getProfileDir(acc);
+  if (!fs.existsSync(path.join(profDir, 'Default'))) {
+    throw new Error(`Nick "${name}" chưa đăng nhập Facebook — hãy bấm "🔐 Login" trước.`);
+  }
+  const exe = findChromeExe();
+  const proxyCfg = parseProxyForScan(acc.proxy);
+  let ctx = null;
+  try {
+    onLog(`👤 Đang mở ẩn profile "${name}" để quét danh sách Page đang quản lý...`);
+    ctx = await chromium.launchPersistentContext(profDir, {
+      executablePath: exe,
+      headless: true,
+      viewport: { width: 1366, height: 900 },
+      args: ['--no-first-run', '--no-default-browser-check'],
+      ...(proxyCfg ? { proxy: proxyCfg } : {}),
+    });
+    const page = ctx.pages()[0] || (await ctx.newPage());
+    page.setDefaultTimeout(25000);
+
+    const checkAuth = async () => {
+      const cur = page.url() || '';
+      const passCount = await page.locator('input[name="pass"], input[type="password"]').count().catch(() => 0);
+      if (/\/(checkpoint|recover|two_step_verification)/i.test(cur)) {
+        throw new Error(`Facebook đang yêu cầu xác minh/checkpoint trên "${name}" — hãy mở Login xử lý trực tiếp.`);
+      }
+      if (/\/login/i.test(cur) || passCount > 0) {
+        throw new Error(`Phiên Facebook "${name}" đã hết hạn — vui lòng bấm "🔐 Login" đăng nhập lại.`);
+      }
+    };
+
+    const extractPagesInDom = async () => page.evaluate(() => {
+      const RESERVED = new Set([
+        'pages', 'watch', 'marketplace', 'groups', 'events', 'gaming', 'friends',
+        'bookmarks', 'notifications', 'messages', 'settings', 'help', 'ads', 'reel',
+        'reels', 'stories', 'photo', 'photos', 'video', 'videos', 'login', 'checkpoint',
+        'recover', 'latest', 'professional_dashboard', 'business', 'meta_ai', 'memories',
+        'saved', 'feeds', 'privacy', 'policies', 'ad_center', 'insights', 'l.php',
+        'share', 'sharer', 'policies', 'about', 'directory', 'me', 'home.php', 'hashtag',
+        'search', 'payments', 'fundraisers', 'climate', 'blooddonations', 'covid19',
+      ]);
+      const BAD_LABEL_RE = /^(create|tạo|switch|chuyển|manage|quản lý|promote|quảng cáo|boost|xem thêm|see all|like|thích|follow|theo dõi|invite|mời|view|xem|more|thêm)$/i;
+      const root = document.querySelector('[role="main"]') || document.body;
+      const found = [];
+      const seen = new Set();
+
+      const links = [...root.querySelectorAll('a[href]')];
+      for (const a of links) {
+        let rawHref = a.getAttribute('href') || '';
+        if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref)) continue;
+        let u;
+        try { u = new URL(rawHref, 'https://www.facebook.com'); } catch { continue; }
+        if (!/(^|\.)facebook\.com$/i.test(u.hostname)) continue;
+
+        let cleanUrl = '';
+        let pageId = '';
+        const pLower = u.pathname.toLowerCase();
+        if (pLower === '/profile.php' || pLower === '/profile.php/') {
+          const id = (u.searchParams.get('id') || '').replace(/\D/g, '');
+          if (!id || id.length < 6) continue;
+          cleanUrl = `https://www.facebook.com/profile.php?id=${id}`;
+          pageId = id;
+        } else {
+          const segs = u.pathname.split('/').filter(Boolean);
+          if (segs.length !== 1) continue; // Only top-level vanity Page URLs!
+          const seg = segs[0];
+          const segLower = seg.toLowerCase();
+          if (RESERVED.has(segLower) || segLower.endsWith('.php')) continue;
+          // Exclude pure short numeric or obvious non-page tokens
+          if (/^\d{1,5}$/.test(seg)) continue;
+          cleanUrl = `https://www.facebook.com/${seg}`;
+          if (/^\d{6,}$/.test(seg)) pageId = seg;
+        }
+
+        const key = pageId ? `id:${pageId}` : cleanUrl.toLowerCase();
+        // Extract best human-readable Page name
+        const aria = (a.getAttribute('aria-label') || '').trim();
+        const txt = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+        let label = '';
+        for (const cand of [txt, aria]) {
+          if (!cand || cand.length < 2 || cand.length > 90) continue;
+          if (BAD_LABEL_RE.test(cand)) continue;
+          if (/^switch into |^chuyển sang |^create new page|^tạo trang mới|^see all /i.test(cand)) continue;
+          if (/^\d+\s*(followers?|người theo dõi|likes?|lượt thích|unread|chưa đọc|notification|thông báo)/i.test(cand)) continue;
+          label = cand;
+          break;
+        }
+
+        if (seen.has(key)) {
+          const existing = found.find((x) => x.key === key);
+          if (existing && !existing.label && label) existing.label = label;
+          continue;
+        }
+        seen.add(key);
+        found.push({ key, id: pageId, pageUrl: cleanUrl, label });
+      }
+      return found.filter((x) => x.label || x.id);
+    }).catch(() => []);
+
+    await page.goto('https://www.facebook.com/pages/?category=your_pages&ref=bookmarks', {
+      waitUntil: 'domcontentloaded',
+      timeout: 30000,
+    });
+    await page.waitForTimeout(3200);
+    await checkAuth();
+
+    const collectedMap = new Map();
+    const absorb = (arr) => {
+      for (const item of arr) {
+        if (!collectedMap.has(item.key)) {
+          collectedMap.set(item.key, item);
+        } else {
+          const cur = collectedMap.get(item.key);
+          if (!cur.label && item.label) cur.label = item.label;
+          if (!cur.id && item.id) cur.id = item.id;
+        }
+      }
+    };
+
+    // Scroll to load all managed Pages on your_pages
+    let stableRounds = 0;
+    let lastCount = 0;
+    for (let s = 0; s < 14; s++) {
+      absorb(await extractPagesInDom());
+      if (collectedMap.size === lastCount) {
+        stableRounds++;
+        if (stableRounds >= 3 && s >= 2) break;
+      } else {
+        stableRounds = 0;
+        lastCount = collectedMap.size;
+      }
+      await page.evaluate(() => window.scrollBy(0, 900)).catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+
+    // Fallback: try "Pages" bookmarks / "See all profiles" switcher if your_pages was empty
+    if (collectedMap.size === 0) {
+      await page.goto('https://www.facebook.com/pages/?category=top', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      await checkAuth();
+      absorb(await extractPagesInDom());
+    }
+
+    const discovered = [...collectedMap.values()];
+    if (discovered.length === 0) {
+      throw new Error(`Chưa tìm thấy Page nào trên tài khoản "${name}". Hãy đảm bảo nick này có quản lý Page hoặc dán list thủ công.`);
+    }
+
+    const blocked = getBlockedPageKeys();
+    const existingList = loadPagesStore()[name] || [];
+    const existingByKey = new Map();
+    for (const ep of existingList) {
+      existingByKey.set(normPageKey(ep.pageUrl), ep);
+    }
+
+    const merged = [...existingList];
+    const mergedKeys = new Set(existingByKey.keys());
+    let added = 0;
+    let blockedSkipped = 0;
+
+    for (const d of discovered) {
+      const k = normPageKey(d.pageUrl);
+      if (blocked.has(k)) {
+        blockedSkipped++;
+        continue;
+      }
+      if (mergedKeys.has(k)) {
+        const cur = existingByKey.get(k);
+        if (cur && !cur.label && d.label) cur.label = d.label;
+        if (cur && !cur.id && d.id) cur.id = d.id;
+        continue;
+      }
+      mergedKeys.add(k);
+      merged.push({
+        id: d.id || '',
+        pageUrl: d.pageUrl,
+        label: d.label || '',
+      });
+      added++;
+    }
+
+    savePagesForAccount(name, merged);
+    const finalPages = getSavedPagesForAccount(name);
+    onLog(`✅ Đã quét ${discovered.length} Page từ VIA "${name}" (+${added} mới${blockedSkipped ? `, bỏ ${blockedSkipped} Page chặn` : ''}).`);
+    return {
+      ok: true,
+      found: discovered.length,
+      added,
+      blockedSkipped,
+      count: finalPages.length,
+      pages: finalPages,
+    };
+  } finally {
+    if (ctx) await ctx.close().catch(() => {});
+  }
+}
+
 function csvCell(v) {
   const s = String(v ?? '');
   if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;

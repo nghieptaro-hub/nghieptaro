@@ -24,6 +24,7 @@ import {
   getSavedPagesForAccount,
   savePagesForAccount,
   importPagesFromSheet,
+  importPagesFromVia,
   writeQueueCsv,
   spawnPosterWorker,
   stopPosterWorker,
@@ -869,6 +870,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     broadcast('job', job);
   };
 
+  const reelCache = new Map();
   // On Resume: preserve already-done items & downloaded reels, re-queue unfinished ones cleanly
   if (isResume) {
     let resetItems = 0;
@@ -1041,7 +1043,6 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
   const renderPoolPromise = Promise.all(Array.from({ length: concurrency }, () => runRenderWorker()));
 
   // Step 1/3 & 2/3: Skipped cleanly for rerender-only clone jobs (reuses downloaded video, caption, scraped story & Link Chap 1!)
-  const reelCache = new Map();
   const jobConc = concurrency;
   if (job.skipDownloadAndScrape) {
     pushLog(`🎨 [Nhân bản Preset] Bỏ qua tải/cào/TTC — chỉ render ${job.items.length} biến thể và giữ nguyên caption & Link Chap 1!`, 'info', jobId);
@@ -2317,6 +2318,20 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    const posterImportViaMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/import-via-pages$/);
+    if (req.method === 'POST' && posterImportViaMatch) {
+      const name = decodeURIComponent(posterImportViaMatch[1]);
+      try {
+        const rImp = await importPagesFromVia(name, {
+          onLog: (m) => pushFbLog(name, m, 'info'),
+        });
+        broadcastFbStatus();
+        return sendJson(res, 200, { ...rImp, name });
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
+
     if (req.method === 'POST' && p === '/api/poster/stop-all') {
       const stopped = stopAllPosterWorkers();
       pushFbLog('SYSTEM', `Đã gửi lệnh dừng ${stopped} nick đang chạy.`, 'warn');
@@ -3062,6 +3077,7 @@ const server = http.createServer(async (req, res) => {
       if (ctrl && !ctrl.paused) {
         return sendJson(res, 409, { error: 'Job này đang chạy bình thường rồi.' });
       }
+      const body = await readJsonBody(req);
       const jobs = loadJobs();
       const job = jobs.find((j) => j.id === id);
       if (!job) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
@@ -3069,10 +3085,19 @@ const server = http.createServer(async (req, res) => {
       if (unfinished === 0) {
         return sendJson(res, 400, { error: 'Job này không còn video nào chưa hoàn thành để chạy tiếp.' });
       }
+      if (body.concurrency !== undefined && body.concurrency !== '') {
+        const nextConc = Math.max(1, Math.min(8, Number(body.concurrency) || 2));
+        if (nextConc !== job.concurrency) {
+          job.concurrency = nextConc;
+          saveJobs(jobs);
+          broadcast('job', job);
+        }
+      }
       runPipelineJob(id, { isResume: true }).catch((err) => {
+        activeJobs.delete(id);
         pushLog(`❌ Lỗi khi tiếp tục job ${id}: ${err?.message || err}`, 'error', id);
       });
-      return sendJson(res, 200, { ok: true, resumed: 'restart', unfinished });
+      return sendJson(res, 200, { ok: true, resumed: 'restart', unfinished, concurrency: job.concurrency });
     }
 
     const cancelMatch = p.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
@@ -3216,6 +3241,178 @@ const server = http.createServer(async (req, res) => {
         pushLog(`❌ Lỗi nhân bản Preset ${jobId}: ${err?.message || err}`, 'error', jobId);
       });
       return sendJson(res, 200, { ok: true, job: cloneJob, count: newItems.length, usedRenderedFallback: !useSource });
+    }
+
+    // Bulk Clone multiple selected videos into additional Preset variants (deduplicates by source Reel!)
+    if (req.method === 'POST' && p === '/api/contents/bulk-rerender-presets') {
+      const body = await readJsonBody(req);
+      const itemIds = [...new Set((Array.isArray(body.itemIds) ? body.itemIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+      const presetIds = [...new Set((Array.isArray(body.presetIds) ? body.presetIds : []).map(String).filter(Boolean))];
+      const skipExisting = body.skipExisting !== false;
+      if (itemIds.length === 0) return sendJson(res, 400, { error: 'Chưa chọn video nào để nhân bản!' });
+      if (presetIds.length === 0) return sendJson(res, 400, { error: 'Hãy chọn ít nhất 1 Preset để nhân bản!' });
+
+      const allPresets = loadPresets();
+      const chosenPresets = presetIds.map((pid) => allPresets.find((x) => x.id === pid)).filter(Boolean);
+      if (chosenPresets.length === 0) return sendJson(res, 400, { error: 'Không tìm thấy Preset hợp lệ.' });
+
+      const allContents = await buildAllContents({ onlyComplete: false });
+      const byItemId = new Map(allContents.map((x) => [String(x.itemId), x]));
+
+      // Track which (reelKey, presetId) already have a video on disk so we avoid duplicate renders
+      const existingPairs = new Set();
+      for (const x of allContents) {
+        if (!x.outputPath || !fs.existsSync(x.outputPath)) continue;
+        const rKey = String(x.reelId || x.reelUrl || '').trim();
+        if (rKey && x.presetId) existingPairs.add(`${rKey}|${x.presetId}`);
+      }
+
+      // Deduplicate selected cards by source Reel (e.g. picking both nghiep_1 & nghiep_2 of 1 Reel yields 1 source!)
+      const uniqueSources = [];
+      const seenReelKeys = new Set();
+      let skippedMissingVideo = 0;
+      for (const id of itemIds) {
+        const src = byItemId.get(id);
+        if (!src) continue;
+        const useSource = src.sourceVideoPath && fs.existsSync(src.sourceVideoPath);
+        const inputVideo = useSource ? src.sourceVideoPath : (src.outputPath && fs.existsSync(src.outputPath) ? src.outputPath : '');
+        if (!inputVideo) {
+          skippedMissingVideo++;
+          continue;
+        }
+        const reelId = src.reelId || path.basename(inputVideo, path.extname(inputVideo));
+        const rKey = String(reelId || src.reelUrl || inputVideo).trim();
+        if (seenReelKeys.has(rKey)) continue;
+        seenReelKeys.add(rKey);
+        uniqueSources.push({ src, reelId, rKey, inputVideo, useSource });
+      }
+
+      if (uniqueSources.length === 0) {
+        return sendJson(res, 400, { error: 'Không tìm thấy file video nguồn hợp lệ trên ổ đĩa để nhân bản.' });
+      }
+
+      const settings = loadSettings();
+      const ts = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const jobId = `clone-${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}-${crypto.randomBytes(2).toString('hex')}`;
+      const hasTargetProject = body.targetProject !== undefined;
+      const explicitProj = String(body.targetProject || '').trim();
+
+      const newReels = [];
+      const newItems = [];
+      let skippedExistingCount = 0;
+      let fallbackCount = 0;
+      let seq = 0;
+
+      for (const u of uniqueSources) {
+        const { src, reelId, rKey, inputVideo, useSource } = u;
+        const reelUrl = src.reelUrl || inputVideo;
+        const primarySrc = (Array.isArray(src.sourceUrls) && src.sourceUrls[0]) ? src.sourceUrls[0] : '';
+        const itemProject = hasTargetProject ? explicitProj : String(src.project || '').trim();
+        const rawCap = src.rawCaption || src.originalCaption || src.cleanCaption || '';
+        const cleanCap = src.originalCaption || src.cleanCaption || src.rawCaption || '';
+
+        const toAdd = [];
+        for (const preset of chosenPresets) {
+          if (skipExisting && existingPairs.has(`${rKey}|${preset.id}`)) {
+            skippedExistingCount++;
+            continue;
+          }
+          seq++;
+          toAdd.push({
+            itemId: `${jobId}-${seq}`,
+            id: '',
+            page: '',
+            reelId,
+            reelUrl,
+            presetId: preset.id,
+            presetName: preset.name,
+            rawCaption: rawCap,
+            cleanCaption: cleanCap,
+            sourceUrls: Array.isArray(src.sourceUrls) ? [...src.sourceUrls] : [],
+            sourceOrigin: src.sourceOrigin || '',
+            sourceVideoPath: inputVideo,
+            scrapedTitle: src.scrapedTitle || '',
+            chapterCount: src.chapterCount || 0,
+            scrapedJsonPath: src.scrapedJsonPath || '',
+            scrapedTxtPath: src.scrapedTxtPath || '',
+            chapUrl: src.chapUrl || '',
+            project: itemProject,
+            contentStatus: 'ready',
+            status: 'queued_render',
+            progress: 0,
+            outputPath: '',
+            error: '',
+            clonedFrom: src.itemId,
+          });
+        }
+        if (toAdd.length === 0) continue;
+        if (!useSource) fallbackCount++;
+        newItems.push(...toAdd);
+        newReels.push({
+          url: reelUrl,
+          status: 'downloaded',
+          scrapeStatus: src.scrapedJsonPath ? 'done' : 'skipped',
+          ttcStatus: src.chapUrl ? 'done' : undefined,
+          chap1Url: src.chapUrl || '',
+          sourceUrl: primarySrc,
+          sourceOrigin: src.sourceOrigin || '',
+          meta: {
+            id: reelId,
+            videoPath: inputVideo,
+            cleanCaption: cleanCap,
+            rawCaption: rawCap,
+            sourceUrls: Array.isArray(src.sourceUrls) ? [...src.sourceUrls] : [],
+          },
+          scraped: src.scrapedTitle ? {
+            title: src.scrapedTitle,
+            chapterCount: src.chapterCount || 0,
+            totalChars: 0,
+            jsonPath: src.scrapedJsonPath || '',
+            txtPath: src.scrapedTxtPath || '',
+          } : undefined,
+        });
+      }
+
+      if (newItems.length === 0) {
+        return sendJson(res, 400, { error: `Toàn bộ ${skippedExistingCount} biến thể đều đã có sẵn — bỏ tích "Bỏ qua Preset đã có" nếu vẫn muốn render đè thêm bản mới.` });
+      }
+
+      const cloneJob = {
+        id: jobId,
+        createdAt: ts.toISOString(),
+        status: 'pending',
+        skipDownloadAndScrape: true,
+        outputDir: settings.defaultOutputDir || OUTPUTS_DIR,
+        concurrency: Math.max(1, Math.min(8, Number(body.concurrency || settings.concurrency || 2))),
+        autoScrape: false,
+        autoCommentLink: false,
+        autoPublishTtc: false,
+        pauseForReview: false,
+        maxChapters: 20,
+        targetProject: explicitProj,
+        presetIds: chosenPresets.map((x) => x.id),
+        reels: newReels,
+        items: newItems,
+      };
+
+      const jobs = loadJobs();
+      jobs.unshift(cloneJob);
+      saveJobs(jobs);
+      broadcast('job', cloneJob);
+      pushLog(`🎨 [Nhân bản hàng loạt] Tạo job ${jobId}: ${newReels.length} video gốc → ${newItems.length} biến thể mới${skippedExistingCount ? ` (bỏ qua ${skippedExistingCount} đã có)` : ''}${fallbackCount ? ` · ${fallbackCount} lấy từ file đã xuất` : ''}!`, 'info', jobId);
+      runPipelineJob(jobId).catch((err) => {
+        activeJobs.delete(jobId);
+        pushLog(`❌ Lỗi nhân bản hàng loạt ${jobId}: ${err?.message || err}`, 'error', jobId);
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        job: cloneJob,
+        count: newItems.length,
+        uniqueReelsCount: newReels.length,
+        skippedExistingCount,
+        skippedMissingVideo,
+      });
     }
 
     const patchItemMatch = p.match(/^\/api\/jobs\/([^/]+)\/items\/([^/]+)$/);
