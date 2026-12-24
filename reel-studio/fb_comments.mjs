@@ -126,6 +126,33 @@ export async function openFbLogin({
 
 const META_HOST_RE = /(^|\.)(facebook\.com|fb\.com|fb\.watch|fbsbx\.com|fbcdn\.net|instagram\.com|messenger\.com|whatsapp\.com|meta\.com|threads\.net)$/i;
 
+function stripGluedDomainSuffix(rawUrl) {
+  let s = String(rawUrl || '').trim();
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const segs = u.pathname.split('/');
+    // Remove trailing preview-card domain badges glued by FB comment text, e.g. ".../119STORY.COM"
+    while (segs.length > 1) {
+      const last = decodeURIComponent(segs[segs.length - 1] || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '').replace(/^www\./, '');
+      if (!last) { segs.pop(); continue; }
+      if (last === host || (host.endsWith('.' + last) && last.includes('.'))) {
+        segs.pop();
+        continue;
+      }
+      break;
+    }
+    const cleanPath = segs.join('/').replace(/\/{2,}/g, '/');
+    if (cleanPath !== u.pathname) {
+      u.pathname = cleanPath || '/';
+      // Keep trailing slash if original path had a slug before the glued domain
+      if (!u.pathname.endsWith('/') && u.pathname.length > 1) u.pathname += '/';
+      s = u.href;
+    }
+  } catch {}
+  return s;
+}
+
 export function decodeFacebookRedirect(rawHref) {
   let s = String(rawHref || '')
     .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
@@ -154,7 +181,7 @@ export function decodeFacebookRedirect(rawHref) {
         u.searchParams.delete('fbclid');
         s = u.href;
       }
-      return s;
+      return stripGluedDomainSuffix(s);
     } catch {
       const m = s.match(/[?&]u=(https?(?::\/\/|%3a%2f%2f)[^&#\s]+)/i);
       if (m) {
@@ -166,7 +193,7 @@ export function decodeFacebookRedirect(rawHref) {
       return '';
     }
   }
-  return s;
+  return stripGluedDomainSuffix(s);
 }
 
 export function isExternalStoryUrl(rawUrl) {
@@ -255,19 +282,44 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       }
       return s;
     };
+    const stripGluedHost = (rawUrl) => {
+      try {
+        const u = new URL(rawUrl);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const segs = u.pathname.split('/');
+        while (segs.length > 1) {
+          const last = decodeURIComponent(segs[segs.length - 1] || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '').replace(/^www\./, '');
+          if (!last) { segs.pop(); continue; }
+          if (last === host || (host.endsWith('.' + last) && last.includes('.'))) {
+            segs.pop();
+            continue;
+          }
+          break;
+        }
+        const cleanPath = segs.join('/').replace(/\/{2,}/g, '/');
+        if (cleanPath !== u.pathname) {
+          u.pathname = cleanPath || '/';
+          if (!u.pathname.endsWith('/') && u.pathname.length > 1) u.pathname += '/';
+          return u.href;
+        }
+      } catch {}
+      return rawUrl;
+    };
     const isExt = (raw) => {
       const d = decodeFb(raw);
       if (!d) return '';
+      const cleaned = stripGluedHost(d);
       try {
-        const u = new URL(d);
+        const u = new URL(cleaned);
         if (metaHost.test(u.hostname) || !u.hostname.includes('.')) return '';
-        return d;
+        return cleaned;
       } catch {
         return '';
       }
     };
     // Rejoin URLs that Facebook visually wraps across multiple lines inside narrow comment boxes
     // e.g. "https://l.facebook.com/l.php?\nu=https://example.com/\nblog/part-2"
+    // NEVER glue preview-card domain badges like "119STORY.COM" or "STORY221.ANYBOOKS.VN"!
     const rejoinWrappedUrls = (rawText) => {
       const lines = stripZw(rawText).replace(/\r\n/g, '\n').split('\n').map((l) => l.trim());
       const out = [];
@@ -276,8 +328,20 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       for (const line of lines) {
         if (!line) { inUrl = false; out.push(''); continue; }
         const prev = out.length > 0 ? out[out.length - 1] : '';
+        const isAllCapsDomainBadge = /^[A-Z0-9.-]+\.[A-Z]{2,}(?:\.[A-Z]{2,})?$/.test(line);
+        let isSameHostBadge = false;
+        if (inUrl && prev && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(line)) {
+          try {
+            const mPrev = prev.match(/https?:\/\/[^\s"'<>)]+/i);
+            if (mPrev) {
+              const h = new URL(mPrev[0]).hostname.toLowerCase().replace(/^www\./, '');
+              const l = line.toLowerCase().replace(/^www\./, '');
+              if (l === h || h.endsWith('.' + l)) isSameHostBadge = true;
+            }
+          } catch {}
+        }
         const prevEndsOpen = /[?&=/._%-]$/.test(prev);
-        const isUrlCont = inUrl && urlChunkRe.test(line) && (prevEndsOpen || /^u=https?:/i.test(line));
+        const isUrlCont = inUrl && !isAllCapsDomainBadge && !isSameHostBadge && urlChunkRe.test(line) && (prevEndsOpen || /^u=https?:/i.test(line));
         if (isUrlCont) {
           out[out.length - 1] = prev + line;
           continue;
@@ -347,11 +411,15 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       const isAuthorComment = hasAuthorBadge || matchesName;
 
       const urls = [];
+      const hrefUrls = new Set();
       for (const a of art.querySelectorAll('a[href], a[data-lynx-uri]')) {
         for (const rawAttr of [a.getAttribute('data-lynx-uri'), a.getAttribute('href'), a.href]) {
           if (!rawAttr) continue;
           const ext = isExt(rawAttr);
-          if (ext && !urls.includes(ext)) urls.push(ext);
+          if (ext) {
+            hrefUrls.add(ext);
+            if (!urls.includes(ext)) urls.push(ext);
+          }
         }
       }
       collectUrlsFromText(text, urls);
@@ -362,15 +430,20 @@ async function scanCommentsOnce(page, expectedAuthorNorm) {
       }
       if (urls.length === 0) continue;
 
-      // Prefer URLs with a real article path over bare truncated hostnames
+      // Strongly prefer real <a href> / non-truncated URLs with an article path over truncated "..." preview text!
       urls.sort((a, b) => {
-        const pathScore = (u) => {
+        const score = (u) => {
+          let s = 0;
+          if (hrefUrls.has(u)) s += 50;
+          if (/\.\.\.|…/.test(u)) s -= 100;
           try {
             const p = new URL(u);
-            return (p.pathname.length > 1 ? 10 : 0) + (p.pathname.split('/').filter(Boolean).length >= 2 ? 5 : 0);
-          } catch { return 0; }
+            if (p.pathname.length > 1) s += 10;
+            if (p.pathname.split('/').filter(Boolean).length >= 2) s += 5;
+          } catch {}
+          return s;
         };
-        return pathScore(b) - pathScore(a) || b.length - a.length;
+        return score(b) - score(a) || b.length - a.length;
       });
 
       candidates.push({

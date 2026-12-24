@@ -148,11 +148,37 @@ function isAntiBotBlocked(status, html) {
   return false;
 }
 
+function cleanGluedDomainUrl(rawUrl) {
+  let s = String(rawUrl || '').trim();
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const segs = u.pathname.split('/');
+    while (segs.length > 1) {
+      const last = decodeURIComponent(segs[segs.length - 1] || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '').replace(/^www\./, '');
+      if (!last) { segs.pop(); continue; }
+      if (last === host || (host.endsWith('.' + last) && last.includes('.'))) {
+        segs.pop();
+        continue;
+      }
+      break;
+    }
+    const cleanPath = segs.join('/').replace(/\/{2,}/g, '/');
+    if (cleanPath !== u.pathname) {
+      u.pathname = cleanPath || '/';
+      if (!u.pathname.endsWith('/') && u.pathname.length > 1) u.pathname += '/';
+      s = u.href;
+    }
+  } catch {}
+  return s;
+}
+
 async function fetchPageHtml(url, timeoutMs = 15000) {
+  const cleanUrl = cleanGluedDomainUrl(url);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(cleanUrl, {
       redirect: 'follow',
       signal: ctrl.signal,
       headers: {
@@ -168,11 +194,14 @@ async function fetchPageHtml(url, timeoutMs = 15000) {
       throw err;
     }
     if (!res.ok) {
-      const err = new Error(`Không tải được trang (HTTP ${res.status}).`);
+      const isTruncated = /\.\.\.|…/.test(cleanUrl);
+      const err = new Error(isTruncated
+        ? `Link bị cắt gọn ("...") từ thẻ xem trước bình luận FB (HTTP ${res.status}) — hãy bấm "Check link" hoặc copy link đầy đủ.`
+        : `Không tải được trang (HTTP ${res.status}).`);
       err.code = 'HTTP_ERROR';
       throw err;
     }
-    return { html, finalUrl: res.url || url };
+    return { html, finalUrl: res.url || cleanUrl };
   } finally {
     clearTimeout(timer);
   }

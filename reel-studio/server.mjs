@@ -833,12 +833,28 @@ function killProc(proc) {
   }
 }
 
-async function runPipelineJob(jobId) {
+async function runPipelineJob(jobId, { isResume = false } = {}) {
   const jobs = loadJobs();
   const job = jobs.find((j) => j.id === jobId);
   if (!job) return;
 
-  const ctrl = { cancelled: false, children: new Set(), onCancel: null };
+  const ctrl = {
+    cancelled: false,
+    paused: false,
+    children: new Set(),
+    onCancel: null,
+    pauseWaiters: [],
+    wakePause() {
+      const list = this.pauseWaiters;
+      this.pauseWaiters = [];
+      for (const r of list) r();
+    },
+  };
+  const waitIfPaused = async () => {
+    while (ctrl.paused && !ctrl.cancelled) {
+      await new Promise((resolve) => ctrl.pauseWaiters.push(resolve));
+    }
+  };
   activeJobs.set(jobId, ctrl);
   const settings = loadSettings();
   const allPresets = loadPresets();
@@ -853,8 +869,36 @@ async function runPipelineJob(jobId) {
     broadcast('job', job);
   };
 
+  // On Resume: preserve already-done items & downloaded reels, re-queue unfinished ones cleanly
+  if (isResume) {
+    let resetItems = 0;
+    for (const r of (job.reels || [])) {
+      if (r.status === 'downloaded' && r.meta?.videoPath && fs.existsSync(r.meta.videoPath)) {
+        reelCache.set(r.url, r.meta);
+      } else if (r.status === 'downloading') {
+        r.status = 'pending';
+      }
+      if (r.scrapeStatus === 'scraping') r.scrapeStatus = 'pending';
+      if (r.ttcStatus === 'publishing' || r.ttcStatus === 'queued') r.ttcStatus = r.chap1Url ? 'done' : undefined;
+    }
+    for (const it of (job.items || [])) {
+      if (it.status === 'done' && it.outputPath && fs.existsSync(it.outputPath)) continue;
+      if (['pending', 'queued_render', 'rendering', 'cancelled'].includes(it.status)) {
+        const parentReel = (job.reels || []).find((r) => r.url === it.reelUrl);
+        it.status = (parentReel?.status === 'downloaded' && (it.sourceVideoPath || parentReel?.meta?.videoPath)) ? 'queued_render' : 'pending';
+        if (it.status === 'queued_render' && !it.sourceVideoPath && parentReel?.meta?.videoPath) {
+          it.sourceVideoPath = parentReel.meta.videoPath;
+        }
+        it.progress = 0;
+        resetItems++;
+      }
+    }
+    pushLog(`▶ Tiếp tục chạy job ${jobId} (${resetItems} mục còn lại — giữ nguyên các bài đã xong!)`, 'info', jobId);
+  }
+
   job.status = 'running';
-  job.startedAt = new Date().toISOString();
+  delete job.pausedAt;
+  job.startedAt = job.startedAt || new Date().toISOString();
   persistJob();
 
   const jobOutDir = path.join(job.outputDir || settings.defaultOutputDir || OUTPUTS_DIR, jobId);
@@ -874,7 +918,10 @@ async function runPipelineJob(jobId) {
     renderWaiters = [];
     for (const r of list) r();
   };
-  ctrl.onCancel = wakeRenderWorkers;
+  ctrl.onCancel = () => {
+    ctrl.wakePause();
+    wakeRenderWorkers();
+  };
 
   const enqueueRenderForReel = (reelUrl) => {
     if (ctrl.cancelled) return;
@@ -903,8 +950,16 @@ async function runPipelineJob(jobId) {
 
   const runRenderWorker = async () => {
     while (!ctrl.cancelled) {
+      await waitIfPaused();
+      if (ctrl.cancelled) break;
       const item = await nextRenderItem();
       if (!item || ctrl.cancelled) break;
+      await waitIfPaused();
+      if (ctrl.cancelled) {
+        if (item.status !== 'done') item.status = 'cancelled';
+        break;
+      }
+      if (item.status === 'done' && item.outputPath && fs.existsSync(item.outputPath)) continue;
       const preset = selectedPresets.find((p) => p.id === item.presetId);
       if (!preset) {
         item.status = 'error';
@@ -1003,9 +1058,15 @@ async function runPipelineJob(jobId) {
   let dlCursor = 0;
   const runDownloadWorker = async () => {
     while (!ctrl.cancelled) {
+      await waitIfPaused();
+      if (ctrl.cancelled) break;
       const i = dlCursor++;
       if (i >= job.reels.length) break;
       const reel = job.reels[i];
+      if (isResume && reel.status === 'downloaded' && reel.meta?.videoPath && fs.existsSync(reel.meta.videoPath)) {
+        reelCache.set(reel.url, reel.meta);
+        continue;
+      }
       reel.status = 'downloading';
       persistJob();
       try {
@@ -1065,10 +1126,22 @@ async function runPipelineJob(jobId) {
 
     const runScrapeWorker = async () => {
       while (!ctrl.cancelled) {
+        await waitIfPaused();
+        if (ctrl.cancelled) break;
         const pos = scCursor++;
         if (pos >= readyIndices.length) break;
         const i = readyIndices[pos];
         const reel = job.reels[i];
+        if (isResume && (reel.scrapeStatus === 'done' || reel.scrapeStatus === 'skipped')) {
+          const allItemsDone = job.items
+            .filter((it) => it.reelUrl === reel.url)
+            .every((it) => it.status === 'done' && it.outputPath && fs.existsSync(it.outputPath));
+          if (allItemsDone && (!job.autoPublishTtc || reel.chap1Url)) continue;
+          if (!job.autoPublishTtc || reel.chap1Url) {
+            enqueueRenderForReel(reel.url);
+            continue;
+          }
+        }
         const dl = reelCache.get(reel.url) || reel.meta || {};
         let primarySrc = unwrapRedirectUrl(reel.sourceUrl || (dl.sourceUrls && dl.sourceUrls[0]) || '');
         if (primarySrc) reel.sourceUrl = primarySrc;
@@ -1246,7 +1319,8 @@ async function runPipelineJob(jobId) {
         persistJob();
 
         // Overlap TTC Studio publishing into warm FIFO queue while remaining stories keep scraping in parallel!
-        if (!ctrl.cancelled && !skipTtcForReuse && job.autoPublishTtc && primarySrc && !job.pauseForReview) {
+        await waitIfPaused();
+        if (!ctrl.cancelled && !skipTtcForReuse && job.autoPublishTtc && primarySrc && !job.pauseForReview && !(isResume && reel.chap1Url)) {
           const isTree = /treeiq\.biz/i.test(primarySrc);
           const qInfo = getTtcQueueStatus();
           reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
@@ -2949,6 +3023,58 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, deletedId: id, remaining: jobs.length, jobs });
     }
 
+    const pauseMatch = p.match(/^\/api\/jobs\/([^/]+)\/pause$/);
+    if (req.method === 'POST' && pauseMatch) {
+      const id = decodeURIComponent(pauseMatch[1]);
+      const ctrl = activeJobs.get(id);
+      if (!ctrl) return sendJson(res, 409, { error: 'Job này hiện không đang chạy.' });
+      ctrl.paused = true;
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === id);
+      if (job) {
+        job.status = 'paused';
+        job.pausedAt = new Date().toISOString();
+        saveJobs(jobs);
+        broadcast('job', job);
+      }
+      pushLog(`⏸ Đã tạm dừng job ${id} — các tác vụ đang chạy dở sẽ kết thúc gọn rồi chờ bạn bấm Tiếp tục.`, 'warn', id);
+      return sendJson(res, 200, { ok: true, job: job || null });
+    }
+
+    const resumeMatch = p.match(/^\/api\/jobs\/([^/]+)\/resume$/);
+    if (req.method === 'POST' && resumeMatch) {
+      const id = decodeURIComponent(resumeMatch[1]);
+      const ctrl = activeJobs.get(id);
+      if (ctrl && ctrl.paused) {
+        ctrl.paused = false;
+        const jobs = loadJobs();
+        const job = jobs.find((j) => j.id === id);
+        if (job) {
+          job.status = 'running';
+          delete job.pausedAt;
+          saveJobs(jobs);
+          broadcast('job', job);
+        }
+        if (typeof ctrl.wakePause === 'function') ctrl.wakePause();
+        pushLog(`▶ Đã tiếp tục chạy job ${id}!`, 'info', id);
+        return sendJson(res, 200, { ok: true, resumed: 'live', job: job || null });
+      }
+      if (ctrl && !ctrl.paused) {
+        return sendJson(res, 409, { error: 'Job này đang chạy bình thường rồi.' });
+      }
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === id);
+      if (!job) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+      const unfinished = (job.items || []).filter((it) => it.status !== 'done' && it.status !== 'error').length;
+      if (unfinished === 0) {
+        return sendJson(res, 400, { error: 'Job này không còn video nào chưa hoàn thành để chạy tiếp.' });
+      }
+      runPipelineJob(id, { isResume: true }).catch((err) => {
+        pushLog(`❌ Lỗi khi tiếp tục job ${id}: ${err?.message || err}`, 'error', id);
+      });
+      return sendJson(res, 200, { ok: true, resumed: 'restart', unfinished });
+    }
+
     const cancelMatch = p.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
     if (req.method === 'POST' && cancelMatch) {
       const id = decodeURIComponent(cancelMatch[1]);
@@ -3423,6 +3549,39 @@ const server = http.createServer(async (req, res) => {
       exportCsv({ items: mapped, outputPath: csvPath, fbPosterFormat: settings.fbPosterFormat });
       openFolderOnTop(bundleDir);
       return sendJson(res, 200, { ok: true, count: picked.length, copied, bundleDir });
+    }
+
+    if (req.method === 'POST' && p === '/api/contents/bulk-delete') {
+      const body = await readJsonBody(req);
+      const idSet = new Set((Array.isArray(body.itemIds) ? body.itemIds : []).map((x) => String(x || '').trim()).filter(Boolean));
+      if (idSet.size === 0) return sendJson(res, 400, { error: 'Chưa chọn mục nào để xóa.' });
+
+      let deletedCount = 0;
+      const manual = loadManualContents();
+      const keptManual = manual.filter((m) => {
+        if (idSet.has(String(m.itemId))) { deletedCount++; return false; }
+        return true;
+      });
+      if (keptManual.length !== manual.length) {
+        saveJson(MANUAL_FILE, keptManual);
+      }
+
+      const jobs = loadJobs();
+      let jobsChanged = false;
+      for (const j of jobs) {
+        if (!Array.isArray(j.items)) continue;
+        const before = j.items.length;
+        j.items = j.items.filter((it) => {
+          if (idSet.has(String(it.itemId))) { deletedCount++; return false; }
+          return true;
+        });
+        if (j.items.length !== before) jobsChanged = true;
+      }
+      if (jobsChanged) {
+        saveJobs(jobs);
+        broadcast('jobs_sync', { jobs });
+      }
+      return sendJson(res, 200, { ok: true, deletedCount });
     }
 
     const contentMatch = p.match(/^\/api\/contents\/([^/]+)$/);

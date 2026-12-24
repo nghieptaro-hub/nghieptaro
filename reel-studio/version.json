@@ -1,6 +1,6 @@
 {
-    "version":  "1.6.2",
-    "note":  "Tu dong khoi dong lai server ngam (server.mjs) ngay sau khi cap nhat khi may dang ranh, khac phuc triet de loi 'API not found' tren cac nut moi sau khi auto-update.",
+    "version":  "1.6.5",
+    "note":  "Them nut 'Xoa da chon (N)' ngay ben canh 'Chon tat ca' / 'Chon Da dung' trong tab Ket qua & Xuat file (API POST /api/contents/bulk-delete xoa nhanh hang loat, van giu nguyen file .mp4 tren o dia).",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

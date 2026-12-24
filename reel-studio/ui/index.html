@@ -1826,6 +1826,7 @@
           <select id="kcBatchFilter"><option value="">Mọi Lô (Batch)</option></select>
           <button type="button" class="btn-sm" id="btnKcSelAll">Chọn tất cả (0)</button>
           <button type="button" class="btn-sm" id="btnKcSelUsed">Chọn Đã dùng</button>
+          <button type="button" class="btn-sm" id="btnKcDelSelected" style="display:none;border-color:rgba(239,68,68,.55);color:#fca5a5;background:rgba(239,68,68,.12);font-weight:600;" title="Xóa toàn bộ các mục đang tích chọn khỏi Kho Content (file .mp4 trên ổ đĩa vẫn giữ nguyên)">🗑 Xóa đã chọn (0)</button>
           <button type="button" class="btn-sm" id="btnKcCopyVidPaths" title="Copy toàn bộ đường dẫn video đã chọn (hoặc đang lọc) để dán vào cột Link File">⧉ Copy link video</button>
           <button type="button" class="btn-sm" id="btnExportCsv" title="Xuất file CSV nhanh">.CSV</button>
           <div class="kc-view-toggle">
@@ -4354,10 +4355,13 @@
         ? Math.round(job.items.reduce((s, it) => s + (it.status === 'done' ? 100 : (it.progress || 0)), 0) / job.items.length)
         : 0;
       const statusBadge = job.status === 'running' ? '<span class="badge b-run">Đang chạy</span>'
+        : job.status === 'paused' ? '<span class="badge b-warn">⏸ Tạm dừng</span>'
         : job.status === 'done' ? '<span class="badge b-ok">Hoàn thành</span>'
         : job.status === 'partial' ? '<span class="badge b-warn">Xong một phần</span>'
         : job.status === 'cancelled' ? '<span class="badge b-warn">Đã hủy</span>'
         : '<span class="badge b-err">Lỗi</span>';
+      const unfinishedCount = (job.items || []).filter((it) => ['pending', 'queued_render', 'rendering', 'cancelled'].includes(it.status)).length;
+      const canResumeJob = job.status === 'paused' || ((job.status === 'cancelled' || job.status === 'partial') && unfinishedCount > 0);
 
       const histHtml = filteredJobs.length === 0
         ? `<div style="font-size:11.5px;color:var(--muted);padding:14px 8px;text-align:center;border:1px dashed var(--border);border-radius:8px;">${plHistFilter === 'issues' ? 'Không có dự án nào bị lỗi 🎉' : 'Chưa có dự án nào đã xong.'}</div>`
@@ -4497,7 +4501,9 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${ttcRetryEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlTtcRetryAll" data-pljid="${esc(job.id)}" data-count="${ttcRetryEligible.length}" title="Xếp hàng đăng TTC Studio tuần tự cho toàn bộ bài lỗi/chưa có Link Chap 1 (dùng 1 phiên Chrome ấm, tự đăng nhập lại nếu đã lưu Email/MK)" style="background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:600;">${ttcRetryBtnLabel}</button>` : ''}
                 ${ttcBusyCount > 0 ? `<button type="button" class="btn-sm" disabled style="background:#6d28d9;border-color:#8b5cf6;color:#fff;opacity:0.85;">⏳ Đang đăng TTC (${ttcBusyCount})...</button>` : ''}
-                ${job.status === 'running' ? `<button type="button" class="btn-red btn-sm" id="btnCancelActive">■ Hủy Job</button>` : ''}
+                ${job.status === 'running' ? `<button type="button" class="btn-sm" id="btnPauseActive" style="background:rgba(217,119,6,.22);border-color:#f59e0b;color:#fde68a;font-weight:600;" title="Tạm dừng — tác vụ đang chạy dở sẽ xong gọn rồi chờ bạn bấm Tiếp tục">⏸ Tạm dừng</button>` : ''}
+                ${canResumeJob ? `<button type="button" class="btn-green btn-sm" id="btnResumeActive" style="font-weight:600;" title="Tiếp tục chạy phần còn lại (giữ nguyên toàn bộ video đã xong!)">▶ Tiếp tục${unfinishedCount > 0 ? ` (${unfinishedCount} còn lại)` : ''}</button>` : ''}
+                ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="btn-red btn-sm" id="btnCancelActive">■ Hủy Job</button>` : ''}
                 <button type="button" class="btn-sm" id="btnPlOpenDir">📁 Thư mục xuất</button>
                 <button type="button" class="btn-sm" id="btnViewJobResults" style="background:#4f46e5;border-color:#6366f1;color:#fff;">🗂 Xem trong Kết quả →</button>
               </div>
@@ -4509,6 +4515,16 @@
         </div>
       `;
 
+      if ($('btnPauseActive')) {
+        $('btnPauseActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/pause`, { method: 'POST' })
+          .then(() => toast('⏸ Đã tạm dừng job — các tác vụ đang chạy dở sẽ xong gọn rồi chờ bạn bấm Tiếp tục!'))
+          .catch((e) => toast(e.message, true));
+      }
+      if ($('btnResumeActive')) {
+        $('btnResumeActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/resume`, { method: 'POST' })
+          .then((r) => toast(r.resumed === 'live' ? '▶ Đã tiếp tục chạy job!' : `▶ Đang chạy tiếp ${r.unfinished || ''} mục còn lại (bỏ qua bài đã xong)!`))
+          .catch((e) => toast(e.message, true));
+      }
       if ($('btnCancelActive')) {
         $('btnCancelActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).then(() => toast('Đã gửi lệnh hủy job!'));
       }
@@ -4816,6 +4832,10 @@
       // Filter list & selection button
       const filtered = getFilteredKcItems();
       $('btnKcSelAll').textContent = kcSelected.size > 0 ? `Bỏ chọn (${kcSelected.size})` : `Chọn tất cả (${filtered.length})`;
+      if ($('btnKcDelSelected')) {
+        $('btnKcDelSelected').style.display = kcSelected.size > 0 ? 'inline-flex' : 'none';
+        $('btnKcDelSelected').textContent = `🗑 Xóa đã chọn (${kcSelected.size})`;
+      }
 
       const isGrid = kcView === 'grid';
       $('kcGridWrap').style.display = isGrid ? 'grid' : 'none';
@@ -5194,6 +5214,29 @@
       kcItems.filter((it) => it.contentStatus === 'used').forEach((it) => kcSelected.add(it.itemId));
       renderKhoContent();
     });
+    if ($('btnKcDelSelected')) {
+      $('btnKcDelSelected').addEventListener('click', async () => {
+        const ids = [...kcSelected];
+        if (ids.length === 0) return;
+        if (!confirm(`Xóa ${ids.length} mục đã tích khỏi danh sách Kết quả & Xuất file?\n\n(Các file video .mp4 trên ổ đĩa vẫn được giữ nguyên; nếu muốn lấy lại sau chỉ cần bấm "🔎 Quét lại từ outputs".)`)) return;
+        const btn = $('btnKcDelSelected');
+        btn.disabled = true;
+        btn.textContent = `⏳ Đang xóa (${ids.length})...`;
+        try {
+          const res = await api('/api/contents/bulk-delete', {
+            method: 'POST',
+            body: JSON.stringify({ itemIds: ids }),
+          });
+          kcSelected.clear();
+          await loadContents();
+          toast(`🗑 Đã xóa ${res.deletedCount || ids.length} mục khỏi Kết quả & Xuất file!`);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
     $('btnKcCopyVidPaths').addEventListener('click', async () => {
       const list = kcSelected.size > 0
         ? kcItems.filter((it) => kcSelected.has(it.itemId) && it.hasVideo)
