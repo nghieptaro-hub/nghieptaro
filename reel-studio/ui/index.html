@@ -2045,7 +2045,18 @@
               <input type="password" id="cmsPassword" placeholder="Nhập để lưu (được ẩn an toàn)" />
             </div>
           </div>
-            <div class="field-row">
+          <div class="field-row">
+            <div class="field" style="flex:2;">
+              <label class="lbl">Website đích trên TTC Studio <span id="cmsSitesCount" style="color:var(--muted);font-weight:400;"></span></label>
+              <select id="cmsSiteSelect">
+                <option value="">— Bấm "Lưu &amp; Tải danh sách Website" để nạp —</option>
+              </select>
+            </div>
+            <div class="field" style="flex:0 0 auto;display:flex;align-items:flex-end;">
+              <button type="button" id="btnTtcLoadSites" style="white-space:nowrap;background:#312e81;border-color:#6366f1;color:#e0e7ff;">↻ Lưu &amp; Tải danh sách Website</button>
+            </div>
+          </div>
+          <div class="field-row">
               <div class="field">
                 <label class="lbl">Website đích ID (Site ID)</label>
                 <input type="text" id="cmsSiteId" placeholder="VD: 688" />
@@ -2068,7 +2079,6 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:8px;">
               <button type="button" id="btnTtcAutoLogin" style="background:#059669;border-color:#10b981;color:#fff;">⚡ Đăng nhập tự động (Email/MK)</button>
-              <button type="button" id="btnTtcLogin" style="background:#4f46e5;border-color:#6366f1;color:#fff;">🔐 Đăng nhập TTC Studio (1 lần)</button>
               <span class="badge b-idle" id="ttcLoginBadge">Chưa kiểm tra</span>
             </div>
             <button type="button" class="btn-green" id="btnSaveCms">💾 Lưu cấu hình CMS</button>
@@ -4432,10 +4442,16 @@
           : scStatus === 'skipped' ? '<span class="badge b-idle">Bỏ qua cào</span>'
           : '<span class="badge b-idle">Chờ</span>';
         const srcUrl = r.sourceUrl || (firstIt.sourceUrls && firstIt.sourceUrls[0]) || '';
-        const outsHtml = matchingItems.filter((it) => it.hasVideo || it.outputPath).map((it) => `
+        const outsHtml = matchingItems.filter((it) => it.hasVideo || it.outputPath).map((it) => {
+          const metaBadge = (it.metaStrippedL1 && it.metaStrippedL2)
+            ? `<span class="badge b-ok" title="Đã xóa Metadata gốc (Lần 1 khi tải) + xóa sạch Metadata + encoder (Lần 2 khi xuất)" style="font-size:9.5px;padding:1px 6px;margin-left:5px;">🛡 Meta ×2</span>`
+            : (it.metaStrippedL2
+              ? `<span class="badge b-ok" title="Đã xóa sạch Metadata + encoder khi xuất video" style="font-size:9.5px;padding:1px 6px;margin-left:5px;">🛡 Meta L2</span>`
+              : '');
+          return `
           <div class="pl-out-row">
             <div style="min-width:0;flex:1;">
-              <b style="font-size:12px;color:#a5b4fc;">${esc(it.presetName)}</b>
+              <b style="font-size:12px;color:#a5b4fc;">${esc(it.presetName)}</b>${metaBadge}
               <div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((it.cleanCaption || '').slice(0, 110))}</div>
             </div>
             <div style="display:flex;gap:5px;">
@@ -4443,15 +4459,20 @@
               <button type="button" class="btn-sm" data-plcopycap="${esc(it.cleanCaption || '')}">Copy</button>
             </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
 
         const reelHasErr = r.status === 'error' || r.scrapeStatus === 'needs_manual' || r.scrapeStatus === 'await_review' || r.ttcStatus === 'error' || matchingItems.some((it) => it.status === 'error');
+        const l1Badge = r.meta?.metadataStripped
+          ? `<span class="badge b-ok" title="Đã xóa sạch Metadata gốc ngay sau khi tải video về (Lần 1)" style="font-size:10px;padding:1px 6px;">🛡 Meta L1</span>`
+          : '';
         return `
           <div class="pl-reel-card" style="${reelHasErr ? 'border-color:rgba(245,158,11,.55);' : ''}">
             <div class="pl-reel-head">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
                 <b>Reels #${idx + 1}</b>
                 <span class="badge ${r.status === 'downloaded' ? 'b-ok' : (r.status === 'error' ? 'b-err' : 'b-run')}">${r.status === 'downloaded' ? 'Đã tải' : (r.status === 'error' ? 'Lỗi tải' : 'Đang xử lý')}</span>
+                ${l1Badge}
                 <a href="${esc(r.url)}" target="_blank" style="color:#60a5fa;font-size:11.5px;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px;">↗ ${esc(r.url)}</a>
               </div>
               <div>${scBadge}</div>
@@ -4921,6 +4942,9 @@
                   <span class="kc-badge ${esc(it.contentStatus)}">${esc(KC_STATUS_LABELS[it.contentStatus] || it.contentStatus)}</span>
                   <span class="kc-badge preset">${esc(it.presetName || '—')}</span>
                   ${it.project ? `<span class="kc-badge proj">${esc(it.project)}</span>` : ''}
+                  ${(it.metaStrippedL1 && it.metaStrippedL2)
+                    ? `<span class="kc-badge" style="background:rgba(16,185,129,.16);color:#34d399;border:1px solid rgba(16,185,129,.35);" title="Đã xóa sạch Metadata Lần 1 (khi tải) + Lần 2 (khi xuất, gồm cả encoder)">🛡 Meta ×2</span>`
+                    : (it.metaStrippedL2 ? `<span class="kc-badge" style="background:rgba(16,185,129,.12);color:#6ee7b7;border:1px solid rgba(16,185,129,.28);" title="Đã xóa sạch Metadata + encoder khi xuất video">🛡 Meta L2</span>` : '')}
                 </div>
                 <div class="kc-title-row">
                   <span class="kc-title" title="${esc(it.title)}">${esc(it.title)}</span>
@@ -5593,8 +5617,76 @@
       $('cmsPostMode').value = cms.postMode || '1_chap';
       $('cmsPubStatus').value = cms.publishStatus || 'PUBLISHED';
       $('cmsStatusBadge').textContent = cms.domain ? `Đã lưu · ${cms.domain}` : 'Chờ cắm API';
+      renderCmsSiteSelect(cms.sites || [], cms.siteId || '', cms.domain || '');
       renderThreadGrid();
       refreshPickDisplays();
+    }
+
+    function renderCmsSiteSelect(sites, currentSiteId, currentDomain) {
+      const sel = $('cmsSiteSelect');
+      const cnt = $('cmsSitesCount');
+      if (!sel) return;
+      const list = Array.isArray(sites) ? sites : [];
+      if (cnt) cnt.textContent = list.length > 0 ? `(${list.length} website)` : '';
+      if (list.length === 0) {
+        sel.innerHTML = '<option value="">— Bấm "Lưu &amp; Tải danh sách Website" để nạp —</option>';
+        return;
+      }
+      const normDom = String(currentDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+      sel.innerHTML = list.map((s) => {
+        const display = s.domain && !String(s.label || '').toLowerCase().includes(String(s.domain).toLowerCase())
+          ? `${s.label} · ${s.domain}`
+          : (s.label || s.domain || s.id);
+        return `<option value="${esc(s.id)}">${esc(display)}</option>`;
+      }).join('');
+      const match = list.find((s) => String(s.id) === String(currentSiteId || ''))
+        || (normDom ? list.find((s) => String(s.domain || '').toLowerCase() === normDom || String(s.label || '').toLowerCase().includes(normDom)) : null);
+      if (match) sel.value = String(match.id);
+    }
+
+    if ($('cmsSiteSelect')) {
+      $('cmsSiteSelect').addEventListener('change', () => {
+        const id = $('cmsSiteSelect').value;
+        const list = (settings?.cmsConfig?.sites) || [];
+        const picked = list.find((s) => String(s.id) === String(id));
+        if (!picked) return;
+        $('cmsSiteId').value = picked.id;
+        if (picked.domain) $('cmsDomain').value = picked.domain;
+        $('cmsStatusBadge').textContent = `Chưa lưu · ${picked.domain || picked.label}`;
+      });
+    }
+
+    if ($('btnTtcLoadSites')) {
+      $('btnTtcLoadSites').addEventListener('click', async () => {
+        const b = $('btnTtcLoadSites');
+        const origTxt = b.textContent;
+        b.disabled = true; b.textContent = '⏳ Đang tải danh sách...';
+        try {
+          const cmsConfig = {
+            type: activeCmsType,
+            portalUrl: $('cmsPortalUrl').value.trim(),
+            domain: $('cmsDomain').value.trim(),
+            email: $('cmsEmail').value.trim(),
+            siteId: $('cmsSiteId').value.trim(),
+            postMode: $('cmsPostMode').value,
+            publishStatus: $('cmsPubStatus').value,
+          };
+          if ($('cmsPassword').value) cmsConfig.password = $('cmsPassword').value;
+          settings = await api('/api/settings', { method: 'POST', body: JSON.stringify({ cmsConfig }) });
+          const res = await api('/api/ttc/sites', { method: 'POST' });
+          if (res.settings) settings = res.settings;
+          fillSettings();
+          if ($('ttcLoginBadge')) {
+            $('ttcLoginBadge').className = 'badge b-ok';
+            $('ttcLoginBadge').textContent = 'Đã đăng nhập TTC thành công';
+          }
+          toast(`✅ Đã tải ${res.sites.length} Website từ TTC Studio — hãy chọn site đích rồi bấm "Lưu cấu hình CMS"!`);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          b.disabled = false; b.textContent = origTxt;
+        }
+      });
     }
 
     $('thrGrid').addEventListener('click', (e) => {
@@ -5656,21 +5748,6 @@
         toast('Đã lưu cài đặt tải & xuất!');
       } catch (err) { toast(err.message, true); }
     });
-    $('btnTtcLogin').addEventListener('click', async () => {
-      const b = $('btnTtcLogin');
-      const badge = $('ttcLoginBadge');
-      try {
-        if (badge) { badge.className = 'badge b-run'; badge.textContent = '⏳ Đang chờ đăng nhập...'; }
-        b.disabled = true; b.textContent = '⏳ Đang mở Chrome...';
-        await api('/api/ttc/login', { method: 'POST' });
-        toast('Đăng nhập xong trên Chrome — tool sẽ TỰ đóng trình duyệt & cập nhật xanh ngay!');
-      } catch (err) {
-        toast(err.message, true);
-        if (typeof loadSystemInfo === 'function') loadSystemInfo(false);
-      } finally {
-        b.disabled = false; b.textContent = '🔐 Đăng nhập TTC Studio (1 lần)';
-      }
-    });
     $('btnFbLogin').addEventListener('click', async () => {
       const b = $('btnFbLogin');
       const badge = $('fbLoginBadge');
@@ -5708,11 +5785,13 @@
             fillSettings();
           }
           const res = await api('/api/ttc/auto-login', { method: 'POST' });
+          if (res.settings) { settings = res.settings; fillSettings(); }
           if ($('ttcLoginBadge')) {
             $('ttcLoginBadge').className = 'badge b-ok';
             $('ttcLoginBadge').textContent = 'Đã đăng nhập TTC thành công';
           }
-          toast(res.alreadyLoggedIn ? '✅ Phiên TTC Studio vẫn đang đăng nhập tốt!' : '✅ Đăng nhập tự động TTC Studio thành công! Từ giờ bị văng phiên tool sẽ tự đăng nhập lại.');
+          const siteNote = Array.isArray(res.sites) && res.sites.length > 0 ? ` Đã nạp ${res.sites.length} Website!` : '';
+          toast((res.alreadyLoggedIn ? '✅ Phiên TTC Studio vẫn đang đăng nhập tốt!' : '✅ Đăng nhập tự động TTC Studio thành công! Từ giờ bị văng phiên tool sẽ tự đăng nhập lại.') + siteNote);
         } catch (err) {
           toast(err.message, true);
         } finally {
@@ -5738,12 +5817,14 @@
         toast('Đã lưu cấu hình CMS — tool sẽ tự đăng nhập lại nếu TTC bị văng phiên!');
         if (typedPass && cmsConfig.email) {
           try {
-            await api('/api/ttc/auto-login', { method: 'POST' });
+            const lres = await api('/api/ttc/auto-login', { method: 'POST' });
+            if (lres.settings) { settings = lres.settings; fillSettings(); }
             if ($('ttcLoginBadge')) {
               $('ttcLoginBadge').className = 'badge b-ok';
               $('ttcLoginBadge').textContent = 'Đã đăng nhập TTC thành công';
             }
-            toast('✅ Đã kiểm tra & đăng nhập tự động TTC Studio thành công!');
+            const sNote = Array.isArray(lres.sites) && lres.sites.length > 0 ? ` (đã nạp ${lres.sites.length} Website)` : '';
+            toast(`✅ Đã kiểm tra & đăng nhập tự động TTC Studio thành công!${sNote}`);
           } catch (loginErr) {
             toast(`Đã lưu cấu hình nhưng đăng nhập tự động báo: ${loginErr.message}`, true);
           }

@@ -10,7 +10,7 @@ import { renderWithPreset, probeVideo, resolveEsrgan } from './renderer.mjs';
 import { exportExcel, exportCsv, formatCaptionWithCta } from './exporter.mjs';
 import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.mjs';
 import { scrapeStoryUrl } from './scraper.mjs';
-import { openTtcLogin, autoLoginTtcStudio, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
+import { openTtcLogin, autoLoginTtcStudio, fetchTtcWebsites, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
 import { openFbLogin, getFbStatus, extractLinkFromReelComments } from './fb_comments.mjs';
 import {
   isPosterAvailable,
@@ -1005,7 +1005,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
         }
         pushLog(`🎬 Đang render: ${outName}`, 'info', jobId);
         let lastBroadcast = 0;
-        await renderWithPreset({
+        const rRes = await renderWithPreset({
           inputPath: item.sourceVideoPath,
           outputPath: outPath,
           preset,
@@ -1020,11 +1020,14 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
             }
           },
         });
+        const parentReel = job.reels.find((r) => r.url === item.reelUrl);
+        item.metaStrippedL1 = Boolean(item.metaStrippedL1 || parentReel?.meta?.metadataStripped);
+        item.metaStrippedL2 = Boolean(rRes?.metadataCleaned);
         item.status = 'done';
         item.progress = 100;
         item.outputPath = outPath;
         item.finishedAt = new Date().toISOString();
-        pushLog(`✅ Hoàn tất: ${outName}`, 'success', jobId);
+        pushLog(`✅ Hoàn tất: ${outName}${item.metaStrippedL1 && item.metaStrippedL2 ? ' (🛡 Meta ×2)' : ''}`, 'success', jobId);
       } catch (err) {
         if (ctrl.cancelled) {
           item.status = 'cancelled';
@@ -1602,8 +1605,18 @@ const server = http.createServer(async (req, res) => {
       next.defaultSubModel = ['small.en', 'base.en', 'base'].includes(next.defaultSubModel) ? next.defaultSubModel : 'small.en';
       next.defaultOutputDir = String(next.defaultOutputDir || '').trim() || OUTPUTS_DIR;
       if (body.cmsConfig && typeof body.cmsConfig === 'object') {
-        const mergedCms = { ...(cur.cmsConfig || {}), ...body.cmsConfig };
+        const curCms = cur.cmsConfig || {};
+        const mergedCms = { ...curCms, ...body.cmsConfig };
         if (body.cmsConfig.password === '') delete mergedCms.password;
+        const emailChanged = body.cmsConfig.email !== undefined
+          && String(body.cmsConfig.email || '').trim().toLowerCase() !== String(curCms.email || '').trim().toLowerCase();
+        const portalChanged = body.cmsConfig.portalUrl !== undefined
+          && String(body.cmsConfig.portalUrl || '').trim().replace(/\/+$/, '') !== String(curCms.portalUrl || '').trim().replace(/\/+$/, '');
+        const passChanged = Boolean(body.cmsConfig.password);
+        if (emailChanged || portalChanged || passChanged) {
+          mergedCms.activeSessionKey = '';
+          if (emailChanged || portalChanged) mergedCms.sites = [];
+        }
         mergedCms.hasPassword = Boolean(mergedCms.password);
         next.cmsConfig = mergedCms;
       }
@@ -2155,8 +2168,19 @@ const server = http.createServer(async (req, res) => {
           portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
           email: cms.email,
           password: cms.password,
+          expectedSessionKey: cms.activeSessionKey || '',
+          forceRelogin: true,
           onLog: (m) => pushLog(m, 'info', 'TTC-LOGIN'),
         });
+        let updatedSettings = null;
+        if ((Array.isArray(result.sites) && result.sites.length > 0) || result.sessionKey) {
+          const cur = loadSettings();
+          const mergedCms = { ...(cur.cmsConfig || {}) };
+          if (Array.isArray(result.sites) && result.sites.length > 0) mergedCms.sites = result.sites;
+          if (result.sessionKey) mergedCms.activeSessionKey = result.sessionKey;
+          updatedSettings = { ...cur, cmsConfig: mergedCms };
+          saveJson(SETTINGS_FILE, updatedSettings);
+        }
         broadcast('auth_status', {
           target: 'ttc',
           loggedIn: true,
@@ -2164,9 +2188,50 @@ const server = http.createServer(async (req, res) => {
           ttcReady: true,
           fbReady: getFbStatus().hasProfile,
         });
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, {
+          ...result,
+          settings: updatedSettings ? sanitizeSettingsForClient(updatedSettings) : sanitizeSettingsForClient(loadSettings()),
+        });
       } catch (err) {
         pushLog(`⚠️ Đăng nhập tự động TTC Studio thất bại: ${err?.message || err}`, 'warn', 'TTC-LOGIN');
+        return sendJson(res, 400, { error: err?.message || String(err) });
+      }
+    }
+    if (req.method === 'POST' && p === '/api/ttc/sites') {
+      const cms = loadSettings().cmsConfig || {};
+      try {
+        const result = await fetchTtcWebsites({
+          portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+          email: cms.email || '',
+          password: cms.password || '',
+          expectedSessionKey: cms.activeSessionKey || '',
+          onLog: (m) => pushLog(m, 'info', 'TTC-SITES'),
+        });
+        const cur = loadSettings();
+        const curCms = cur.cmsConfig || {};
+        const mergedCms = { ...curCms, sites: result.sites };
+        if (result.sessionKey) mergedCms.activeSessionKey = result.sessionKey;
+        // Auto-select first website only if user hasn't configured domain/siteId yet
+        if (!curCms.siteId && !curCms.domain && result.sites[0]) {
+          mergedCms.siteId = result.sites[0].id;
+          if (result.sites[0].domain) mergedCms.domain = result.sites[0].domain;
+        }
+        const saved = { ...cur, cmsConfig: mergedCms };
+        saveJson(SETTINGS_FILE, saved);
+        broadcast('auth_status', {
+          target: 'ttc',
+          loggedIn: true,
+          ttcReady: true,
+          fbReady: getFbStatus().hasProfile,
+        });
+        pushLog(`✅ Đã tải ${result.sites.length} Website từ TTC Studio.`, 'success', 'TTC-SITES');
+        return sendJson(res, 200, {
+          ok: true,
+          sites: result.sites,
+          settings: sanitizeSettingsForClient(saved),
+        });
+      } catch (err) {
+        pushLog(`⚠️ Tải danh sách Website TTC Studio thất bại: ${err?.message || err}`, 'warn', 'TTC-SITES');
         return sendJson(res, 400, { error: err?.message || String(err) });
       }
     }
@@ -2354,7 +2419,7 @@ const server = http.createServer(async (req, res) => {
         try {
           spawnPosterWorker({
             name: acc.name,
-            extraArgs: [],
+            extraArgs: ['--continue-on-error'],
             mode: 'Chạy đăng từ Sheet',
             onLog: pushFbLog,
             onStatus: broadcastFbStatus,
@@ -2422,7 +2487,7 @@ const server = http.createServer(async (req, res) => {
           } else if (action === 'run-sheet') {
             spawnPosterWorker({
               name,
-              extraArgs: [],
+              extraArgs: ['--continue-on-error'],
               mode: 'Chạy đăng từ Sheet',
               onLog: pushFbLog,
               onStatus: broadcastFbStatus,
@@ -2446,7 +2511,7 @@ const server = http.createServer(async (req, res) => {
           } else if (action === 'retry-skipped') {
             spawnPosterWorker({
               name,
-              extraArgs: ['--retry-skipped'],
+              extraArgs: ['--retry-skipped', '--continue-on-error'],
               mode: 'Thử lại dòng bỏ qua',
               onLog: pushFbLog,
               onStatus: broadcastFbStatus,
@@ -2461,7 +2526,7 @@ const server = http.createServer(async (req, res) => {
           }
           spawnPosterWorker({
             name,
-            extraArgs: ['--sheet', lb.csvPath, '--state', lb.statePath, '--start', '3'],
+            extraArgs: ['--sheet', lb.csvPath, '--state', lb.statePath, '--start', '3', '--continue-on-error'],
             mode: `Chạy tiếp batch (${lb.count} bài)`,
             csvPath: lb.csvPath,
             statePath: lb.statePath,
@@ -2578,6 +2643,7 @@ const server = http.createServer(async (req, res) => {
           if (delaySecOverride > 0) extra.push('--delay', String(delaySecOverride));
           if (minHoursOverride !== null) extra.push('--min-hours', String(minHoursOverride));
           if (testOne) extra.push('--limit', '1');
+          else extra.push('--continue-on-error');
           try {
             spawnPosterWorker({
               name: nick,

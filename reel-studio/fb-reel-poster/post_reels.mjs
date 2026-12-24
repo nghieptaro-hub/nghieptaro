@@ -84,9 +84,12 @@ const RAW_PROXY = args.proxy !== undefined ? String(args.proxy).trim() : String(
 const SKIP_UNAVAILABLE = args['skip-unavailable'] !== undefined
   ? Boolean(args['skip-unavailable'])
   : (fileConfig.skipUnavailable ?? true);
-const CONTINUE_ON_ERROR = args['continue-on-error'] !== undefined
-  ? Boolean(args['continue-on-error'])
-  : Boolean(fileConfig.continueOnError);
+const CONTINUE_ON_ERROR = args['stop-on-error']
+  ? false
+  : (args['continue-on-error'] !== undefined
+    ? Boolean(args['continue-on-error'])
+    : Boolean(fileConfig.continueOnError));
+const MAX_CONSECUTIVE_ERRORS = Math.max(1, Number(args['max-consecutive-errors'] || fileConfig.maxConsecutiveErrors || 4));
 const RETRY_SKIPPED = Boolean(args['retry-skipped']);
 
 class SkipRowError extends Error {
@@ -421,6 +424,78 @@ async function switchIntoPageIfNeeded(page) {
   log('⚠️ Chưa xác nhận chuyển được sang quyền quản lý Page sau 3 lần bấm "Switch".');
 }
 
+async function tryAttachVideo(page, scope, videoPath, methodOrder = ['dialog-input', 'filechooser', 'input-last', 'input-first']) {
+  for (const method of methodOrder) {
+    try {
+      if (method === 'filechooser') {
+        const mediaBtn = scope.locator(
+          '[role="button"]:has-text("Add photos or videos"), [role="button"]:has-text("Thêm ảnh hoặc video"), '
+          + '[role="button"]:has-text("Add video"), [role="button"]:has-text("Thêm video"), '
+          + '[aria-label*="Photo/video" i], [aria-label*="Ảnh/video" i], [aria-label*="Add photo" i], '
+          + '[role="button"]:has-text("Photo/video"), [role="button"]:has-text("Ảnh/video"), '
+          + 'div:has-text("Add photos or videos"), div:has-text("Thêm ảnh hoặc video")'
+        ).first();
+        const visibleBtn = await mediaBtn.isVisible().catch(() => false);
+        if (!visibleBtn) continue;
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 8000 }),
+          mediaBtn.click({ timeout: 6000 }),
+        ]);
+        await chooser.setFiles(videoPath);
+        return 'filechooser';
+      }
+      if (method === 'filechooser-force') {
+        // Click the exact visible text block for the dropzone (handles nested divs without role="button")
+        const dropText = page.getByText(/Add photos or videos|Thêm ảnh hoặc video/i).first();
+        if (!(await dropText.isVisible().catch(() => false))) continue;
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 8000 }),
+          dropText.click({ force: true, timeout: 6000 }),
+        ]);
+        await chooser.setFiles(videoPath);
+        return 'filechooser-force';
+      }
+      if (method === 'dialog-input') {
+        const vidIn = scope.locator('input[type="file"][accept*="video" i]').first();
+        if ((await vidIn.count()) > 0) {
+          await vidIn.setInputFiles(videoPath);
+          return 'dialog-input(video)';
+        }
+        const anyIn = scope.locator('input[type="file"]').first();
+        if ((await anyIn.count()) > 0) {
+          await anyIn.setInputFiles(videoPath);
+          return 'dialog-input(any)';
+        }
+      }
+      if (method === 'input-last') {
+        const vidIns = page.locator('input[type="file"][accept*="video" i]');
+        const c = await vidIns.count();
+        if (c > 0) {
+          await vidIns.nth(c - 1).setInputFiles(videoPath);
+          return `input-last(video ${c})`;
+        }
+      }
+      if (method === 'input-first') {
+        const vidIns = page.locator('input[type="file"][accept*="video" i]');
+        const c = await vidIns.count();
+        if (c > 0) {
+          await vidIns.first().setInputFiles(videoPath);
+          return `input-first(video ${c})`;
+        }
+        const anyIn = page.locator('input[type="file"]');
+        const ac = await anyIn.count();
+        if (ac > 0) {
+          await anyIn.nth(ac - 1).setInputFiles(videoPath);
+          return `input-last(any ${ac})`;
+        }
+      }
+    } catch {
+      // Try next strategy cleanly
+    }
+  }
+  return '';
+}
+
 async function openCreatePostAndAttachVideo(page, videoPath) {
   await dismissAnnouncementPopups(page);
   const composerTrigger = page.locator(
@@ -469,35 +544,29 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
   }
   await sleep(1000);
 
+  const isFlowC = mode === 'create-reel' || /\/post\/create|\/reels\/create/i.test(page.url() || '');
   log(`Đang đính kèm video: ${path.basename(videoPath)}`);
-  // Prefer a video-accepting file input so we NEVER attach an .mp4 into an image/avatar input!
-  const videoFileInput = scope.locator('input[type="file"][accept*="video" i]').first();
-  const anyFileInput = scope.locator('input[type="file"]').first();
-  const globalVideoInput = page.locator('input[type="file"][accept*="video" i]').first();
-  if ((await videoFileInput.count()) > 0) {
-    await videoFileInput.setInputFiles(videoPath);
-  } else if ((await anyFileInput.count()) > 0) {
-    await anyFileInput.setInputFiles(videoPath);
-  } else if ((await globalVideoInput.count()) > 0) {
-    await globalVideoInput.setInputFiles(videoPath);
+  // On Flow C (/post/create), prefer clicking the real dropzone via filechooser first so React binds the file properly;
+  // otherwise Facebook may ignore a silent setInputFiles on a stale hidden input from the underlying Page feed!
+  const firstMethod = isFlowC
+    ? ['filechooser-force', 'filechooser', 'input-last', 'input-first']
+    : ['dialog-input', 'filechooser', 'input-last', 'input-first'];
+  let usedMethod = await tryAttachVideo(page, scope, videoPath, firstMethod);
+  if (usedMethod) {
+    log(`↳ Phương thức đính kèm: ${usedMethod}`);
   } else {
-    const mediaBtn = scope.locator(
-      '[aria-label*="Photo/video" i], [aria-label*="Ảnh/video" i], [aria-label*="Add photo" i], [role="button"]:has-text("Photo/video"), [role="button"]:has-text("Add photos or videos"), [role="button"]:has-text("Thêm ảnh hoặc video")'
-    ).first();
-    const [chooser] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 15000 }),
-      mediaBtn.click(),
-    ]);
-    await chooser.setFiles(videoPath);
+    throw new Error(`Không tìm thấy ô/nút đính kèm video trên giao diện Facebook để tải "${path.basename(videoPath)}".`);
   }
 
   // Wait for REAL proof that the video finished uploading before allowing caption/post!
   // NEVER return without confirming video attachment (prevents text-only posts!).
   log('Đang chờ video đính kèm & tải lên 100%...');
   const startedWaitAt = Date.now();
-  const deadline = startedWaitAt + 180000; // 3 minutes max
+  const deadline = startedWaitAt + 180000; // 3 minutes max when upload is actively progressing
   let videoConfirmed = false;
   let loggedDiag = false;
+  let attachRetryStep = 0;
+  let lastSignalAt = 0;
   const baseNameLower = path.basename(videoPath).toLowerCase();
 
   while (Date.now() < deadline) {
@@ -644,7 +713,43 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
       }
     }
 
-    if (!loggedDiag && Date.now() - startedWaitAt > 18000) {
+    const hasAnySignal = check.hasPctUploading || check.hasUploadingText || check.has100
+      || check.hasSafeText || check.hasMediaBadge || check.hasVideoEl || check.hasFileName
+      || check.postReady || check.nextReady;
+    if (hasAnySignal) lastSignalAt = Date.now();
+
+    const elapsedMs = Date.now() - startedWaitAt;
+    // Auto-retry attaching video if composer stayed completely empty (e.g. Flow C bound a stale hidden input!)
+    if (!hasAnySignal && attachRetryStep === 0 && elapsedMs > 12000) {
+      attachRetryStep = 1;
+      const retryOrder = usedMethod.startsWith('filechooser')
+        ? ['input-last', 'input-first', 'filechooser-force']
+        : ['filechooser-force', 'filechooser', 'input-last'];
+      const retried = await tryAttachVideo(page, scope, videoPath, retryOrder);
+      log(`↻ Chưa thấy tín hiệu video sau 12s — tự thử đính kèm lại (${retried || 'không tìm thấy'})...`);
+      if (retried) usedMethod = retried;
+      await sleep(2000);
+      continue;
+    }
+    if (!hasAnySignal && attachRetryStep === 1 && elapsedMs > 28000) {
+      attachRetryStep = 2;
+      // Try every remaining video file input directly in reverse order as final fallback
+      const altOrder = usedMethod.startsWith('input-last')
+        ? ['input-first', 'filechooser-force', 'filechooser']
+        : ['input-last', 'filechooser-force', 'input-first'];
+      const retried = await tryAttachVideo(page, scope, videoPath, altOrder);
+      log(`↻ Vẫn chưa thấy tín hiệu video sau 28s — thử đính kèm lần cuối (${retried || 'không tìm thấy'})...`);
+      if (retried) usedMethod = retried;
+      await sleep(2000);
+      continue;
+    }
+
+    // Fail fast (75s instead of 180s) if composer is still 100% empty after all retries
+    if (!lastSignalAt && attachRetryStep >= 2 && elapsedMs > 75000) {
+      throw new Error(`Không gắn được video "${path.basename(videoPath)}" vào khung Create post sau 3 lần thử (${elapsedMs / 1000 | 0}s, trống hoàn toàn) — bỏ qua an toàn!`);
+    }
+
+    if (!loggedDiag && elapsedMs > 18000) {
       loggedDiag = true;
       log(`ℹ️ Đang chờ tải video (${check.url || '?'} · dlg=${check.inDialog}(${check.dlgCount}) · 100=${check.has100} · safe=${check.hasSafeText} · badge=${check.hasMediaBadge} · vid=${check.hasVideoEl} · next=${check.nextReady} · pct=${check.hasPctUploading} · post=${check.postReady})...`);
     }
@@ -991,26 +1096,78 @@ async function commentChapLink(page, chapUrl, rowNum = '') {
     return null;
   };
 
+  const clickReelCommentToggle = async (attempt = 1) => page.evaluate((att) => {
+    const candidates = [...document.querySelectorAll('[role="button"][aria-label], button[aria-label]')];
+    const scored = [];
+    for (const el of candidates) {
+      const lbl = (el.getAttribute('aria-label') || '').trim();
+      if (!lbl) continue;
+      // Match the Reel Comment drawer button, never "Comment by ...", "Comments settings", "Hide", "Reply", etc.
+      if (/comment by|bình luận của|setting|cài đặt|hide|ẩn|close|đóng|delete|xóa|reply|trả lời|filter|lọc/i.test(lbl)) continue;
+      if (!/^(comment|comments|leave a comment|view comments|bình luận|viết bình luận|xem bình luận)\b/i.test(lbl)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.height < 18) continue;
+      if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const st = window.getComputedStyle(el);
+      if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) continue;
+      // Prefer exact "Comment"/"Bình luận" and buttons on the right side of the Reel player
+      let score = 0;
+      if (/^(comment|comments|bình luận)$/i.test(lbl)) score += 10;
+      if (r.left > window.innerWidth * 0.45) score += 8;
+      if (r.top > window.innerHeight * 0.25 && r.top < window.innerHeight * 0.92) score += 4;
+      scored.push({ el, lbl, score });
+    }
+    if (!scored.length) return '';
+    scored.sort((a, b) => b.score - a.score);
+    const pick = scored[att === 3 && scored.length > 1 ? 1 : 0];
+    pick.el.scrollIntoView({ block: 'center', inline: 'center' });
+    pick.el.click();
+    return pick.lbl;
+  }, attempt).catch(() => '');
+
   let commentBox = await findVisibleCommentBox();
-  // On some Reel layouts the comments panel is collapsed until clicking the Comment button
-  if (!commentBox) {
-    const openCmtBtn = page.locator(
-      '[role="button"][aria-label*="Comment" i], [role="button"][aria-label*="Bình luận" i], button[aria-label*="Comment" i], button[aria-label*="Bình luận" i]'
-    ).first();
-    if (await openCmtBtn.isVisible().catch(() => false)) {
-      log('Mở khung bình luận của Reel...');
-      await openCmtBtn.click().catch(() => {});
-      await sleep(2200);
+  // On full-screen Reel viewer the comments drawer is collapsed until clicking the right-side Comment button
+  for (let att = 1; !commentBox && att <= 3; att++) {
+    const clickedLbl = await clickReelCommentToggle(att);
+    if (clickedLbl) {
+      log(`Mở khung bình luận của Reel (nút "${clickedLbl}", lần ${att}/3)...`);
+    } else {
+      // Fallback: Playwright locator click on visible Comment button
+      const openCmtBtn = page.locator(
+        '[role="button"][aria-label*="Comment" i], [role="button"][aria-label*="Bình luận" i], button[aria-label*="Comment" i], button[aria-label*="Bình luận" i]'
+      );
+      const cnt = await openCmtBtn.count();
+      for (let i = cnt - 1; i >= 0; i--) {
+        const b = openCmtBtn.nth(i);
+        const lbl = (await b.getAttribute('aria-label').catch(() => '')) || '';
+        if (/comment by|bình luận của|setting|hide|close|reply/i.test(lbl)) continue;
+        if (await b.isVisible().catch(() => false)) {
+          log(`Mở khung bình luận của Reel (lần ${att}/3)...`);
+          await b.click({ force: att >= 2, timeout: 5000 }).catch(() => {});
+          break;
+        }
+      }
+    }
+    // Wait up to 6s per attempt for the comment drawer to mount
+    const waitEnd = Date.now() + 6000;
+    while (Date.now() < waitEnd) {
+      await sleep(750);
       commentBox = await findVisibleCommentBox();
+      if (commentBox) break;
     }
   }
   if (!commentBox) {
-    // Wait up to 25s for Facebook to finish mounting the comment box
+    // Final short wait in case Facebook was slow rendering the drawer
     const fallbackSel = page.locator(
       '[contenteditable="true"][role="textbox"][aria-label*="Comment" i], [contenteditable="true"][role="textbox"][aria-label*="Bình luận" i], [contenteditable="true"][role="textbox"]'
     ).last();
-    await fallbackSel.waitFor({ state: 'visible', timeout: 25000 });
-    commentBox = fallbackSel;
+    try {
+      await fallbackSel.waitFor({ state: 'visible', timeout: 8000 });
+      commentBox = fallbackSel;
+    } catch {
+      throw new Error('Đã đăng Reel nhưng không mở được khung bình luận sau 3 lần bấm nút Comment — bỏ qua để tiếp tục bài khác.');
+    }
   }
 
   const escapedPrefix = chapUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 28);
@@ -1576,6 +1733,7 @@ async function main() {
 
   let processedCount = 0;
   let skippedCount = 0;
+  let consecutiveErrors = 0;
   try {
     for (const row of targetRows) {
       const key = String(row.rowNum);
@@ -1603,6 +1761,7 @@ async function main() {
         };
         saveState(state);
         processedCount++;
+        consecutiveErrors = 0;
         log(`✅ Hoàn tất dòng ${row.rowNum} (${processedCount}${LIMIT === Infinity ? '' : `/${LIMIT}`}).`);
 
         const hasMore = processedCount < LIMIT && targetRows.some((r) => {
@@ -1619,6 +1778,7 @@ async function main() {
         const isSkip = err?.name === 'SkipRowError';
         if (isSkip && SKIP_UNAVAILABLE) {
           skippedCount++;
+          consecutiveErrors = 0;
           log(`⏭️ Bỏ qua dòng ${row.rowNum}: ${msg}`);
           state.rows[key] = {
             status: 'skipped',
@@ -1647,11 +1807,23 @@ async function main() {
         };
         saveState(state);
 
-        if (CONTINUE_ON_ERROR) {
+        const isBrowserClosed = /Target page, context or browser has been closed|Browser has been closed|Execution context was destroyed/i.test(msg);
+        if (isBrowserClosed) {
+          log('⚠️ Trình duyệt Chrome đã bị đóng thủ công — dừng batch.');
+          break;
+        }
+
+        consecutiveErrors++;
+        if (CONTINUE_ON_ERROR && consecutiveErrors < MAX_CONSECUTIVE_ERRORS) {
           skippedCount++;
-          log(`⏭️ Tự bỏ qua dòng lỗi ${row.rowNum} và chuyển sang dòng kế tiếp...`);
+          log(`⏭️ Tự bỏ qua dòng lỗi ${row.rowNum} (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS} lỗi liên tiếp) và chuyển sang dòng kế tiếp để không văng Chrome...`);
           await sleep(3000);
           continue;
+        }
+
+        if (CONTINUE_ON_ERROR && consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+          log(`🛑 Đã gặp ${consecutiveErrors} lỗi liên tiếp — dừng an toàn để bạn kiểm tra (tránh bỏ qua hàng loạt).`);
+          break;
         }
 
         // Stop on unexpected error so user can verify before continuing

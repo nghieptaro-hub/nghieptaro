@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { unwrapRedirectUrl } from './downloader.mjs';
@@ -389,30 +390,170 @@ async function tryAutoLoginWithCredentials(page, { base, email, password, onLog 
   };
 }
 
-export async function autoLoginTtcStudio({
+async function extractTtcSitesFromPage(page) {
+  const raw = await page.evaluate(() => {
+    const sel = document.querySelector('select[name="domain"]') || document.querySelector('select#domain');
+    if (!sel) return [];
+    return [...sel.querySelectorAll('option')].map((o) => ({
+      value: String(o.value || '').trim(),
+      label: String(o.textContent || '').replace(/\s+/g, ' ').trim(),
+    }));
+  }).catch(() => []);
+
+  const out = [];
+  const seen = new Set();
+  const hostRe = /\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i;
+  for (const item of raw) {
+    const id = item.value;
+    if (!id || /^(all|none|\*)$/i.test(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = item.label || id;
+    let domain = '';
+    const mLabel = label.match(hostRe);
+    if (mLabel) {
+      domain = mLabel[1].toLowerCase();
+    } else if (hostRe.test(id)) {
+      domain = id.toLowerCase();
+    }
+    out.push({ id, label, domain });
+  }
+  return out;
+}
+
+function makeTtcSessionKey(base, email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return '';
+  return crypto.createHash('sha256').update(`${normalizeBase(base)}|${cleanEmail}`).digest('hex').slice(0, 24);
+}
+
+async function clearTtcSessionOnContext(ctx, page, base) {
+  try {
+    await page.goto(`${base}/logout`, { waitUntil: 'domcontentloaded', timeout: 12000 }).catch(() => {});
+  } catch {}
+  try {
+    // Also try POST sign-out / clear browser cookies & storage for the CMS origin
+    await ctx.clearCookies();
+    await page.goto(`${base}/login`, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+    await page.evaluate(() => {
+      try { localStorage.clear(); } catch {}
+      try { sessionStorage.clear(); } catch {}
+    }).catch(() => {});
+    await page.goto(`${base}/login`, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+  } catch {}
+}
+
+export async function fetchTtcWebsites({
   portalUrl = 'https://cms.ttcnetwork.site',
   email = '',
   password = '',
+  expectedSessionKey = '',
+  forceRelogin = false,
   onLog = () => {},
 } = {}) {
   const base = normalizeBase(portalUrl);
+  const desiredKey = makeTtcSessionKey(base, email);
   return enqueueTtcTask(async () => {
     let page = null;
     try {
       const ctx = await getOrLaunchSharedTtcContext(true);
       page = await ctx.newPage();
       page.setDefaultTimeout(25000);
-      await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-      await page.waitForTimeout(900);
-      const stillLogin = /\/login|\/signin|\/sign-in/i.test(page.url() || '')
-        || (await page.locator('input[type="password"]').count().catch(() => 0)) > 0;
-      if (!stillLogin) {
-        onLog('✅ Phiên TTC Studio hiện tại vẫn đang hoạt động!');
-        return { ok: true, alreadyLoggedIn: true };
+
+      const sessionMismatch = Boolean(email && password && (forceRelogin || !expectedSessionKey || (desiredKey && desiredKey !== expectedSessionKey)));
+      if (sessionMismatch) {
+        onLog('🔄 Phát hiện đổi tài khoản CMS (hoặc chưa đồng bộ phiên) — đang đăng xuất phiên cũ để đăng nhập tài khoản mới...');
+        await clearTtcSessionOnContext(ctx, page, base);
+        const loginRes = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
+        if (!loginRes.ok) throw new Error(loginRes.reason);
       }
-      const res = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
-      if (!res.ok) throw new Error(res.reason);
-      return { ok: true, autoLoggedIn: true };
+
+      await page.goto(`${base}/partner/yield/import`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await page.waitForSelector('select[name="domain"], input[type="password"]', { timeout: 12000 }).catch(() => {});
+
+      const needLogin = /\/login|\/signin|\/sign-in/i.test(page.url() || '')
+        || (await page.locator('input[type="password"]').count().catch(() => 0)) > 0;
+      if (needLogin) {
+        if (email && password) {
+          const loginRes = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
+          if (!loginRes.ok) throw new Error(loginRes.reason);
+          await page.goto(`${base}/partner/yield/import`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+          await page.waitForSelector('select[name="domain"], input[type="password"]', { timeout: 12000 }).catch(() => {});
+        } else {
+          throw new Error('Chưa đăng nhập TTC Studio — hãy nhập Email/Mật khẩu rồi bấm "Lưu & Tải danh sách Website"!');
+        }
+      }
+
+      let sites = await extractTtcSitesFromPage(page);
+      if (sites.length === 0) {
+        await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        await page.waitForSelector('select[name="domain"]', { timeout: 10000 }).catch(() => {});
+        sites = await extractTtcSitesFromPage(page);
+      }
+      if (sites.length === 0) {
+        throw new Error('Không đọc được danh sách Website từ TTC Studio (có thể phiên hết hạn hoặc tài khoản chưa được gán site nào).');
+      }
+      onLog(`✅ Đã đọc ${sites.length} Website từ TTC Studio.`);
+      return { ok: true, sites, portalUrl: base, sessionKey: desiredKey || expectedSessionKey };
+    } finally {
+      if (page && !page.isClosed()) await page.close().catch(() => {});
+      scheduleSharedIdleClose();
+    }
+  }, onLog);
+}
+
+export async function autoLoginTtcStudio({
+  portalUrl = 'https://cms.ttcnetwork.site',
+  email = '',
+  password = '',
+  expectedSessionKey = '',
+  forceRelogin = false,
+  onLog = () => {},
+} = {}) {
+  const base = normalizeBase(portalUrl);
+  const desiredKey = makeTtcSessionKey(base, email);
+  return enqueueTtcTask(async () => {
+    let page = null;
+    try {
+      const ctx = await getOrLaunchSharedTtcContext(true);
+      page = await ctx.newPage();
+      page.setDefaultTimeout(25000);
+
+      const sessionMismatch = Boolean(email && password && (forceRelogin || !expectedSessionKey || (desiredKey && desiredKey !== expectedSessionKey)));
+      let alreadyLoggedIn = false;
+      if (sessionMismatch) {
+        onLog('🔄 Đang xóa phiên TTC Studio cũ để đăng nhập đúng tài khoản hiện tại...');
+        await clearTtcSessionOnContext(ctx, page, base);
+        const res = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
+        if (!res.ok) throw new Error(res.reason);
+      } else {
+        await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        await page.waitForTimeout(900);
+        const stillLogin = /\/login|\/signin|\/sign-in/i.test(page.url() || '')
+          || (await page.locator('input[type="password"]').count().catch(() => 0)) > 0;
+        if (!stillLogin) {
+          onLog('✅ Phiên TTC Studio hiện tại vẫn đang hoạt động!');
+          alreadyLoggedIn = true;
+        } else {
+          const res = await tryAutoLoginWithCredentials(page, { base, email, password, onLog });
+          if (!res.ok) throw new Error(res.reason);
+        }
+      }
+
+      // Best-effort: fetch assigned websites right after login so dropdown updates immediately
+      let sites = [];
+      try {
+        await page.goto(`${base}/partner/yield/import`, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+        await page.waitForSelector('select[name="domain"]', { timeout: 8000 }).catch(() => {});
+        sites = await extractTtcSitesFromPage(page);
+        if (sites.length === 0) {
+          await page.goto(`${base}/partner/yield`, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+          await page.waitForSelector('select[name="domain"]', { timeout: 6000 }).catch(() => {});
+          sites = await extractTtcSitesFromPage(page);
+        }
+        if (sites.length > 0) onLog(`✅ Đã tự nạp ${sites.length} Website từ TTC Studio.`);
+      } catch {}
+      return { ok: true, alreadyLoggedIn, autoLoggedIn: !alreadyLoggedIn, sites, sessionKey: desiredKey || expectedSessionKey };
     } finally {
       if (page && !page.isClosed()) await page.close().catch(() => {});
       scheduleSharedIdleClose();
@@ -472,6 +613,41 @@ export async function publishToTtcStudio({
       throw err;
     }
   }, onLog);
+}
+
+function loadScrapedChapterUrls(jsonPath, maxChapters = 20, fallbackFirstUrl = '') {
+  const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
+  const out = [];
+  const seen = new Set();
+  const pushUrl = (u) => {
+    const s = String(u || '').trim().split('#')[0];
+    if (!/^https?:\/\//i.test(s) || seen.has(s)) return;
+    seen.add(s);
+    out.push(s);
+  };
+  if (jsonPath && fs.existsSync(jsonPath)) {
+    try {
+      const raw = fs.readFileSync(jsonPath, 'utf8').replace(/^\uFEFF/, '');
+      const data = JSON.parse(raw);
+      const chs = Array.isArray(data?.chapters) ? data.chapters : [];
+      // Only prepend sourceUrl if chapter URLs don't already start with it (e.g. TreeIQ sometimes lists chapter-2 first)
+      if (data?.sourceUrl && chs.length > 0 && chs[0]?.url && !String(chs[0].url).includes(String(data.sourceUrl).split('#')[0])) {
+        pushUrl(fallbackFirstUrl || data.finalUrl || data.sourceUrl);
+      } else if (fallbackFirstUrl && chs.length > 0 && chs[0]?.url && /chapter[-_/\s]*2\b/i.test(String(chs[0].url))) {
+        pushUrl(fallbackFirstUrl);
+      }
+      for (const ch of chs) {
+        if (out.length >= cap) break;
+        pushUrl(ch?.url);
+      }
+      if (out.length === 0) pushUrl(fallbackFirstUrl || data?.finalUrl || data?.sourceUrl);
+    } catch {
+      pushUrl(fallbackFirstUrl);
+    }
+  } else {
+    pushUrl(fallbackFirstUrl);
+  }
+  return out.slice(0, cap);
 }
 
 function loadScrapedChaptersForFallback(jsonPath, maxChapters = 20) {
@@ -696,46 +872,88 @@ async function _publishToTtcStudioInner({
       return cleanUrls.length;
     };
 
-    // 2. Import Drafts (TreeIQ -> discover chapters, copy UP into Article URLs * -> click Import URLs as Drafts!)
+    // 2. Import Drafts (TreeIQ -> discover chapters via widget if present; otherwise fall back cleanly to scraped URLs / source_urls!)
     if (isTreeIq) {
       const treeUrl = batch[0];
-      onLog(`Đang quét TreeIQ bằng "1. Find all chapters": ${treeUrl}`);
-      const treeInp = page.locator('input#yield-treeiq-url, input[name="yield-treeiq-url"]').first();
-      await treeInp.waitFor({ state: 'visible', timeout: 15000 });
-      await treeInp.fill(treeUrl);
+      const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
+      const treeSel = 'input#yield-treeiq-url, input[name="yield-treeiq-url"], input[id*="treeiq" i], input[name*="treeiq" i], input[placeholder*="treeiq" i]';
+      let treeInp = page.locator(treeSel).first();
+      let hasTreeInput = await treeInp.waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false);
 
-      const findBtn = page.getByRole('button', { name: /1\.\s*Find all chapters/i });
-      await findBtn.click();
-
-      // Wait until "Chapter URLs found" textarea is populated with discovered chapter URLs (and scan finishes!)
-      await page.waitForFunction(() => {
-        const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"]');
-        const txt = document.body.innerText || '';
-        const hasLinks = ta && ta.value && /https?:\/\//i.test(ta.value);
-        const doneScan = /ready to import|found\s+\d+\s+chapter/i.test(txt);
-        return hasLinks && doneScan;
-      }, undefined, { timeout: 60000 }).catch(async () => {
-        await page.waitForFunction(() => {
-          const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"]');
-          return Boolean(ta && ta.value && /https?:\/\//i.test(ta.value));
-        }, undefined, { timeout: 45000 });
-      });
-      await page.waitForTimeout(800);
-
-      const taTree = page.locator('#yield-treeiq-links, textarea[name="yield-treeiq-links"]').first();
-      const rawLines = (await taTree.inputValue().catch(() => ''))
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter((s) => /^https?:\/\//i.test(s));
-      if (rawLines.length === 0) {
-        throw new Error('TreeIQ chưa trả về link chương nào trong ô "Chapter URLs found".');
+      // If TTC Studio collapsed the TreeIQ section inside a <details> / tab / accordion, expand it first
+      if (!hasTreeInput && page.url().includes('/import')) {
+        const expander = page.locator('summary:has-text("TreeIQ"), button:has-text("TreeIQ"), [role="tab"]:has-text("TreeIQ"), [role="button"]:has-text("TreeIQ")').first();
+        if (await expander.isVisible().catch(() => false)) {
+          onLog('Mở mục TreeIQ đang thu gọn trên TTC Studio...');
+          await expander.click().catch(() => {});
+          await page.waitForTimeout(800);
+          treeInp = page.locator(treeSel).first();
+          hasTreeInput = await treeInp.waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false);
+        }
       }
 
-      const cap = Math.max(1, Math.min(20, Number(maxChapters) || 20));
-      const pickedUrls = rawLines.slice(0, cap);
-      const cutNote = rawLines.length > cap ? ` (tự cắt tối đa ${cap} chương đầu)` : '';
-      onLog(`✅ TreeIQ tìm được ${rawLines.length} chương — copy ${pickedUrls.length} link${cutNote} lên ô "Article URLs *" và bấm Import!`);
-      await submitUrlsOnForm(pickedUrls);
+      if (hasTreeInput) {
+        onLog(`Đang quét TreeIQ bằng "1. Find all chapters": ${treeUrl}`);
+        await treeInp.fill(treeUrl);
+
+        const findBtn = page.getByRole('button', { name: /1\.\s*Find all chapters|Find all chapters/i }).first();
+        await findBtn.click();
+
+        // Wait until "Chapter URLs found" textarea is populated with discovered chapter URLs (and scan finishes!)
+        await page.waitForFunction(() => {
+          const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"], textarea[id*="treeiq" i]');
+          const txt = document.body.innerText || '';
+          const hasLinks = ta && ta.value && /https?:\/\//i.test(ta.value);
+          const doneScan = /ready to import|found\s+\d+\s+chapter/i.test(txt);
+          return hasLinks && doneScan;
+        }, undefined, { timeout: 60000 }).catch(async () => {
+          await page.waitForFunction(() => {
+            const ta = document.querySelector('#yield-treeiq-links, textarea[name="yield-treeiq-links"], textarea[id*="treeiq" i]');
+            return Boolean(ta && ta.value && /https?:\/\//i.test(ta.value));
+          }, undefined, { timeout: 45000 });
+        });
+        await page.waitForTimeout(800);
+
+        const taTree = page.locator('#yield-treeiq-links, textarea[name="yield-treeiq-links"], textarea[id*="treeiq" i]').first();
+        const rawLines = (await taTree.inputValue().catch(() => ''))
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter((s) => /^https?:\/\//i.test(s));
+        if (rawLines.length === 0) {
+          throw new Error('TreeIQ chưa trả về link chương nào trong ô "Chapter URLs found".');
+        }
+
+        const pickedUrls = rawLines.slice(0, cap);
+        const cutNote = rawLines.length > cap ? ` (tự cắt tối đa ${cap} chương đầu)` : '';
+        onLog(`✅ TreeIQ tìm được ${rawLines.length} chương — copy ${pickedUrls.length} link${cutNote} lên ô "Article URLs *" và bấm Import!`);
+        await submitUrlsOnForm(pickedUrls);
+      } else {
+        // Fallback when TTC Studio hid/renamed/removed #yield-treeiq-url (or page didn't render it):
+        // Check if we're even on /import first!
+        const curPageUrl = page.url();
+        const mainTa = page.locator('textarea#yield-source-urls, textarea[name="source_urls"]').first();
+        const hasMainTa = await mainTa.isVisible().catch(() => false);
+        if (!hasMainTa) {
+          const diag = await page.evaluate(() => {
+            const banner = [...document.querySelectorAll('.yield-warning, .alert, [role="alert"], h1, h2')]
+              .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+              .filter(Boolean)
+              .slice(0, 3)
+              .join(' | ');
+            return `${document.title || ''} — ${banner}`.slice(0, 180);
+          }).catch(() => '');
+          throw new Error(`Không mở được trang Import TTC Studio (không thấy cả ô TreeIQ lẫn ô "Article URLs *") tại ${curPageUrl}${diag ? ` [${diag}]` : ''}. Hãy kiểm tra lại đăng nhập hoặc quyền tài khoản TTC.`);
+        }
+
+        // Prefer the chapter URLs Reel Studio ALREADY scraped into .json!
+        let fallbackUrls = loadScrapedChapterUrls(scrapedJsonPath, cap, treeUrl);
+        if (fallbackUrls.length <= 1) {
+          const disc = await discoverChapterUrlsForTtc({ startUrl: treeUrl, maxChapters: cap, onLog }).catch(() => []);
+          if (disc.length > fallbackUrls.length) fallbackUrls = disc.slice(0, cap);
+        }
+        onLog(`ℹ️ TTC Studio không hiện ô TreeIQ (#yield-treeiq-url) — tự dùng ${fallbackUrls.length} link chương đã cào sẵn dán thẳng vào "Article URLs *" để Import!`);
+        await submitUrlsOnForm(fallbackUrls);
+      }
     } else {
       onLog(`Đang dán ${batch.length} link chương lên ô "Article URLs *" và bấm Import...`);
       await submitUrlsOnForm(batch);

@@ -708,7 +708,18 @@ export async function renderWithPreset({
   fs.writeFileSync(filterScriptPath, filterParts.join(';'), 'utf8');
   tempTextFiles.push(filterScriptPath);
 
-  const metaArgs = cleanMetadata ? ['-map_metadata', '-1', '-map_chapters', '-1', '-fflags', '+bitexact'] : [];
+  const metaArgs = cleanMetadata ? [
+    '-map_metadata', '-1',
+    '-map_metadata:s:v', '-1',
+    '-map_metadata:s:a', '-1',
+    '-map_chapters', '-1',
+    '-metadata', 'encoder=',
+    '-metadata:s:v', 'encoder=',
+    '-metadata:s:a', 'encoder=',
+    '-fflags', '+bitexact',
+    '-flags:v', '+bitexact',
+    '-flags:a', '+bitexact',
+  ] : [];
   const args = [
     '-y',
     ...inputs,
@@ -760,7 +771,10 @@ export async function renderWithPreset({
         return reject(new Error(`FFmpeg render lỗi (exit ${code}): ${errTail.split('\n').slice(-4).join(' | ')}`));
       }
       onProgress(100);
-      resolve({ outputPath, width: outW, height: outH, duration: totalEstSec });
+      if (cleanMetadata) {
+        onLog(`🛡 Đã xóa sạch Metadata lần 2 (container + stream + encoder): ${path.basename(outputPath)}`);
+      }
+      resolve({ outputPath, width: outW, height: outH, duration: totalEstSec, metadataCleaned: cleanMetadata });
     });
   });
 }

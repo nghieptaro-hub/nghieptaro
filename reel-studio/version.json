@@ -1,6 +1,6 @@
 {
-    "version":  "1.7.3",
-    "note":  "Tu dong dong hop 'Create post' trong con sot sau khi bam Post (ngan che nut chuong Thong bao) + click chuong Notifications kien tri hon de khong bao gio bi treo cho thong bao nua.",
+    "version":  "1.8.0",
+    "note":  "Xoa sach Metadata lan 2 o ca container + stream + encoder (+bitexact) khi xuat video, ghi log ro rang va hien thi huy hieu co dinh 'Meta L1' / 'Meta x2' tren Auto Pipeline & Ket qua.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
