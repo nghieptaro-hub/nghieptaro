@@ -1,6 +1,6 @@
 {
-    "version":  "1.7.2",
-    "note":  "Tu dong bam nut 'Use Page' / 'Su dung Trang' (cung 'Continue', 'Done', 'Skip', 'Bo qua') tren popup 'Welcome to your new Page!' cua Facebook de khong phai bam tay.",
+    "version":  "1.7.3",
+    "note":  "Tu dong dong hop 'Create post' trong con sot sau khi bam Post (ngan che nut chuong Thong bao) + click chuong Notifications kien tri hon de khong bao gio bi treo cho thong bao nua.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

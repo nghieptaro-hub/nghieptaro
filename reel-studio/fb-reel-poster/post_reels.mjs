@@ -812,6 +812,7 @@ async function submitReelPost(page, composer) {
     if (!stillInModal) break;
   }
   await throwIfIdentityConfirmRequired(page);
+  await closeStaleEmptyComposer(page);
   log('Đã gửi yêu cầu đăng Reel. Đang chờ Facebook xử lý...');
 }
 
@@ -849,6 +850,41 @@ async function getReadyReelNotificationLinks(page) {
   return hrefs;
 }
 
+async function closeStaleEmptyComposer(page) {
+  // After clicking Post, Facebook sometimes re-shows an empty "Create post" modal (no media, disabled Next)
+  // whose backdrop blocks clicking the Notifications bell. Close it safely!
+  const closed = await page.evaluate(() => {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter((d) => {
+      const r = d.getBoundingClientRect();
+      return r.width > 180 && r.height > 150;
+    });
+    for (const d of dialogs) {
+      const txt = (d.innerText || '').trim();
+      if (!/Create post|Tạo bài viết/i.test(txt)) continue;
+      // Never close a dialog that still has video/upload/active Post button!
+      if (/Uploaded media|Your reel is safe|Checking for copyrighted|100%|Đang tải lên|Uploading|Remove video|Xóa video|Edit reel|Chỉnh sửa thước phim|Reel settings|Cài đặt thước phim/i.test(txt)) continue;
+      if (d.querySelector('video, img[src^="blob:"]')) continue;
+      const hasEnabledAction = [...d.querySelectorAll('button, [role="button"]')].some((b) => {
+        const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
+        if (!/^(Next|Tiếp|Post|Đăng|Publish)$/i.test(label)) return false;
+        return !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      });
+      if (hasEnabledAction) continue;
+      const closeBtn = d.querySelector('[aria-label="Close"], [aria-label="Đóng"]');
+      if (closeBtn) {
+        closeBtn.click();
+        return true;
+      }
+    }
+    return false;
+  }).catch(() => false);
+  if (closed) {
+    log('Đã tự đóng hộp "Create post" trống còn sót để bấm chuông thông báo.');
+    await sleep(700);
+  }
+  return closed;
+}
+
 async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
   const deadline = Date.now() + timeoutSec * 1000;
   let attempt = 0;
@@ -856,6 +892,7 @@ async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
   while (Date.now() < deadline) {
     attempt++;
     await dismissOptionalPopups(page);
+    await closeStaleEmptyComposer(page);
 
     // If already navigated to the post insights page for the reel
     if (/content\/insights|notif_t=fb_shorts_video_processed/i.test(page.url())) {
@@ -897,7 +934,13 @@ async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
         if (attempt === 1 || attempt % 6 === 0) {
           log(`Đang kiểm tra chuông thông báo (${bellLabel || 'Notifications'})...`);
         }
-        await bell.click().catch(() => {});
+        try {
+          await bell.click({ timeout: 5000 });
+        } catch {
+          await closeStaleEmptyComposer(page);
+          await page.keyboard.press('Escape').catch(() => {});
+          await bell.click({ force: true, timeout: 4000 }).catch(() => {});
+        }
         await sleep(1800);
 
         const notifItems = getReadyReelNotifItems(page);
