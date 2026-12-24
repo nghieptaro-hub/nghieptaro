@@ -1,6 +1,6 @@
 {
-    "version":  "1.5.8",
-    "note":  "Them nut 'Mo' (Chrome thuong) tren tung the VIA (tab Dang FB Poster) de mo dung profile nick1..nick6 bang Google Chrome thuan tuy (khong gan Playwright/automation), giup dung Meofb va quan li Page binh thuong.",
+    "version":  "1.6.2",
+    "note":  "Tu dong khoi dong lai server ngam (server.mjs) ngay sau khi cap nhat khi may dang ranh, khac phuc triet de loi 'API not found' tren cac nut moi sau khi auto-update.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

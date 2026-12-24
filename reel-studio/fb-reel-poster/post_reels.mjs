@@ -286,6 +286,22 @@ async function dismissOptionalPopups(page) {
   }
 }
 
+const IDENTITY_CONFIRM_RE = /Confirm your identity before you can publish|Open the Facebook app on your phone and follow the instructions|Xác nhận danh tính trước khi (?:bạn )?có thể đăng|Mở ứng dụng Facebook trên điện thoại/i;
+
+async function throwIfIdentityConfirmRequired(page) {
+  const matched = await page.evaluate((reSrc) => {
+    const re = new RegExp(reSrc, 'i');
+    const txt = document.body?.innerText || '';
+    return re.test(txt);
+  }, IDENTITY_CONFIRM_RE.source).catch(() => false);
+  if (!matched) return;
+  // Best-effort close modal so next Page opens cleanly
+  await page.locator('[role="dialog"] [aria-label="Close"], [role="dialog"] [aria-label="Đóng"]').first().click({ timeout: 3000 }).catch(() => {});
+  await page.keyboard.press('Escape').catch(() => {});
+  await sleep(500);
+  throw new SkipRowError('Page yêu cầu xác nhận danh tính trước khi đăng ("Confirm your identity before you can publish as this Page") — tự bỏ qua Page này.');
+}
+
 async function dismissAnnouncementPopups(page) {
   // Close harmless FB announcement dialogs (e.g., "Page Published" after appeal) that cover the Create post modal.
   const closed = await page.evaluate(() => {
@@ -483,58 +499,108 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
   const baseNameLower = path.basename(videoPath).toLowerCase();
 
   while (Date.now() < deadline) {
+    await throwIfIdentityConfirmRequired(page);
     await dismissAnnouncementPopups(page);
     const check = await page.evaluate((bName) => {
       const isFullCreatePage = /\/post\/create|\/reels\/create/i.test(location.pathname || '');
-      const dlg = isFullCreatePage
-        ? null
-        : ([...document.querySelectorAll('[role="dialog"]')].find((d) => {
+      const allDlgs = isFullCreatePage
+        ? []
+        : [...document.querySelectorAll('[role="dialog"]')].filter((d) => {
             const r = d.getBoundingClientRect();
-            if (r.width < 120 || r.height < 120) return false;
-            const t = d.innerText || '';
-            return /Create post|Tạo bài viết/i.test(t) && /\b(Next|Tiếp)\b/i.test(t);
-          }) || null);
-      const root = dlg || document.body;
-      const txt = root?.innerText || '';
-      const hasPctUploading = /\b\d{1,2}%\b/.test(txt) && !/\b100%\b/.test(txt);
-      const hasUploadingText = /\b(uploading|đang tải lên|processing video|đang xử lý video)\b/i.test(txt);
-      const has100 = /\b100%\b/.test(txt);
-      const hasMediaBadge = /Uploaded media|Phương tiện đã tải lên|Your reel is safe to publish|Checking for copyrighted content|Đang kiểm tra nội dung có bản quyền|Choose a thumbnail|Chọn hình thu nhỏ|Remove video|Xóa video|Edit video|Chỉnh sửa video|Replace video|Thay thế video/i.test(txt);
+            return r.width >= 120 && r.height >= 120;
+          });
+      const createDlgs = allDlgs.filter((d) => /Create post|Tạo bài viết/i.test(d.innerText || d.textContent || ''));
+      const activeDlgs = createDlgs.length > 0 ? createDlgs : allDlgs;
+      const bodyTxt = document.body?.innerText || '';
+      const dlgTxt = activeDlgs.map((d) => `${d.innerText || ''}\n${d.textContent || ''}`).join('\n');
+      const txt = activeDlgs.length > 0 ? `${dlgTxt}\n${bodyTxt}` : bodyTxt;
+      const scopeTxt = activeDlgs.length > 0 ? dlgTxt : bodyTxt;
+
+      // Exact FB upload progress signals (safe against false positives!)
+      const hasPctUploading = /\b([1-9]|[1-9]\d)%\b/.test(scopeTxt) && !/\b100%/.test(scopeTxt);
+      const hasUploadingText = /\b(uploading|đang tải lên|processing video|đang xử lý video)\b/i.test(scopeTxt);
+      const has100 = /\b100%/.test(scopeTxt) || (activeDlgs.length > 0 && /\b100%/.test(bodyTxt));
+      const hasSafeText = /Your reel is safe to publish|Thước phim của bạn an toàn|safe to publish|an toàn để đăng/i.test(txt);
+      const hasMediaBadge = hasSafeText || /Uploaded media|Phương tiện đã tải lên|Checking for copyrighted content|Đang kiểm tra nội dung có bản quyền|Choose a thumbnail|Chọn hình thu nhỏ|Remove video|Xóa video|Edit video|Chỉnh sửa video|Replace video|Thay thế video/i.test(txt);
       const hasFileName = bName.length >= 6 && txt.toLowerCase().includes(bName);
-      const vids = [...(root?.querySelectorAll('video') || [])];
-      const hasVideoEl = vids.some((v) => {
-        const r = v.getBoundingClientRect();
-        return r.width >= 30 || r.height >= 30 || Boolean(v.currentSrc || v.src || v.readyState >= 1);
-      });
-      const hasImgOnlyErr = /can't upload|cannot upload|không thể tải lên|file is too large|tệp quá lớn|unsupported format/i.test(txt);
-      const hasDescribeBox = Boolean([...(root?.querySelectorAll('[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]') || [])].some((el) => {
+      const hasImgOnlyErr = /can't upload|cannot upload|không thể tải lên|file is too large|tệp quá lớn|unsupported format/i.test(scopeTxt);
+
+      // Check <video>, <canvas>, blob/large media preview <img>, or video-remove button inside ALL matching dialogs
+      const mediaRoots = activeDlgs.length > 0 ? activeDlgs : [document.body];
+      let hasVideoEl = false;
+      for (const mr of mediaRoots) {
+        if (!mr) continue;
+        const vids = [...mr.querySelectorAll('video')];
+        if (vids.some((v) => {
+          const r = v.getBoundingClientRect();
+          return r.width >= 30 || r.height >= 30 || Boolean(v.currentSrc || v.src || v.readyState >= 1);
+        })) {
+          hasVideoEl = true;
+          break;
+        }
+        const blobImgs = [...mr.querySelectorAll('img[src^="blob:"], canvas')];
+        if (blobImgs.some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 80 && r.height >= 80;
+        })) {
+          hasVideoEl = true;
+          break;
+        }
+        // New FB Create post modal shows an <img> thumbnail with a remove (X) button & play overlay inside composer
+        const largeImgs = [...mr.querySelectorAll('img')].filter((im) => {
+          const r = im.getBoundingClientRect();
+          return r.width >= 180 && r.height >= 180;
+        });
+        const hasRemoveMediaBtn = Boolean([...mr.querySelectorAll('[aria-label="Remove"], [aria-label="Remove media"], [aria-label="Remove video"], [aria-label="Remove photo"], [aria-label="Xóa"], [aria-label="Xóa video"]')].some((b) => {
+          const r = b.getBoundingClientRect();
+          return r.width >= 16 && r.height >= 16;
+        }));
+        if (largeImgs.length > 0 && hasRemoveMediaBtn) {
+          hasVideoEl = true;
+          break;
+        }
+      }
+
+      const hasDescribeBox = Boolean([...(document.querySelectorAll('[contenteditable="true"][role="textbox"], [aria-label*="Describe your reel" i], [aria-label*="Mô tả thước phim" i]') || [])].some((el) => {
         const r = el.getBoundingClientRect();
         return r.width > 40 && r.height > 15;
       }));
-      const postReady = Boolean([...(root?.querySelectorAll('[role="button"], button') || [])].some((b) => {
+      const postReady = Boolean([...document.querySelectorAll('[role="button"], button')].some((b) => {
         const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
         if (!/^(Post|Đăng|Publish)$/i.test(label)) return false;
         const r = b.getBoundingClientRect();
         if (r.width < 20 || r.height < 20) return false;
         return !b.disabled && b.getAttribute('aria-disabled') !== 'true';
       }));
+      const nextReady = Boolean(activeDlgs.some((d) => [...d.querySelectorAll('[role="button"], button')].some((b) => {
+        const label = (b.textContent || b.getAttribute('aria-label') || '').trim();
+        if (!/^(Next|Tiếp)$/i.test(label)) return false;
+        const r = b.getBoundingClientRect();
+        if (r.width < 20 || r.height < 20) return false;
+        return !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+      })));
+
       return {
         url: location.pathname || '',
         isFullCreatePage,
-        inDialog: Boolean(dlg),
+        inDialog: createDlgs.length > 0 || (allDlgs.length > 0 && !isFullCreatePage),
+        dlgCount: createDlgs.length,
         hasPctUploading,
         hasUploadingText,
         has100,
+        hasSafeText,
         hasMediaBadge,
         hasFileName,
         hasVideoEl,
         hasImgOnlyErr,
         hasDescribeBox,
         postReady,
+        nextReady,
       };
     }, baseNameLower).catch(() => ({
-      url: '', isFullCreatePage: false, inDialog: false, hasPctUploading: false, hasUploadingText: false, has100: false,
-      hasMediaBadge: false, hasFileName: false, hasVideoEl: false, hasImgOnlyErr: false, hasDescribeBox: false, postReady: false,
+      url: '', isFullCreatePage: false, inDialog: false, dlgCount: 0, hasPctUploading: false, hasUploadingText: false,
+      has100: false, hasSafeText: false, hasMediaBadge: false, hasFileName: false, hasVideoEl: false,
+      hasImgOnlyErr: false, hasDescribeBox: false, postReady: false, nextReady: false,
     }));
 
     if (check.hasImgOnlyErr) {
@@ -554,31 +620,31 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
       }
     }
 
-    // Flow A: Create post modal dialog (has visible Next/Tiếp button)
+    // Flow A: Create post modal dialog (has visible enabled Next/Tiếp button)
     if (check.inDialog) {
-      const nextBtn = dialog.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
-      const nextEnabled = (await nextBtn.isVisible().catch(() => false))
-        && !(await nextBtn.isDisabled().catch(() => true));
+      let nextEnabled = check.nextReady;
+      if (!nextEnabled) {
+        const nextBtn = dialog.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+        nextEnabled = (await nextBtn.isVisible().catch(() => false))
+          && !(await nextBtn.isDisabled().catch(() => true));
+      }
 
-      if (check.has100 && nextEnabled && (check.hasVideoEl || check.hasMediaBadge)) {
-        log('✅ Video đã tải lên 100% (Flow A: Create post).');
+      if (nextEnabled && (check.has100 || check.hasSafeText) && (check.hasVideoEl || check.hasMediaBadge || check.has100)) {
+        log(`✅ Video đã tải lên 100% (Flow A: Create post${check.hasSafeText ? ' · safe to publish' : ''}).`);
         videoConfirmed = true;
         break;
       }
       if (!check.hasPctUploading && !check.hasUploadingText && nextEnabled && (check.hasVideoEl || check.hasMediaBadge || check.hasFileName)) {
-        await sleep(3000);
-        const stillHasVid = await dialog.locator('video').count().catch(() => 0);
-        if (stillHasVid > 0 || check.hasMediaBadge) {
-          log('✅ Đã xác nhận video sẵn sàng (Flow A).');
-          videoConfirmed = true;
-          break;
-        }
+        await sleep(2500);
+        log('✅ Đã xác nhận video sẵn sàng (Flow A).');
+        videoConfirmed = true;
+        break;
       }
     }
 
     if (!loggedDiag && Date.now() - startedWaitAt > 18000) {
       loggedDiag = true;
-      log(`ℹ️ Đang chờ tải video (${check.url || '?'} · dlg=${check.inDialog} · badge=${check.hasMediaBadge} · vid=${check.hasVideoEl} · pct=${check.hasPctUploading} · post=${check.postReady})...`);
+      log(`ℹ️ Đang chờ tải video (${check.url || '?'} · dlg=${check.inDialog}(${check.dlgCount}) · 100=${check.has100} · safe=${check.hasSafeText} · badge=${check.hasMediaBadge} · vid=${check.hasVideoEl} · next=${check.nextReady} · pct=${check.hasPctUploading} · post=${check.postReady})...`);
     }
     await sleep(1800);
   }
@@ -678,7 +744,16 @@ async function submitReelPost(page, composer) {
     log('Bấm Post để đăng Reel...');
     await postBtnLocator.click();
   } else {
-    const nextBtn = composer.scope.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+    const findVisibleNextBtn = async () => {
+      const btns = page.getByRole('button', { name: /^(Next|Tiếp)$/i });
+      const cnt = await btns.count().catch(() => 0);
+      for (let i = cnt - 1; i >= 0; i--) {
+        const b = btns.nth(i);
+        if (await b.isVisible().catch(() => false)) return b;
+      }
+      return composer.scope.getByRole('button', { name: /^(Next|Tiếp)$/i }).first();
+    };
+    const nextBtn = await findVisibleNextBtn();
     await nextBtn.waitFor({ state: 'visible', timeout: 30000 });
     for (let i = 0; i < 30; i++) {
       if (!(await nextBtn.isDisabled().catch(() => true))) break;
@@ -726,13 +801,15 @@ async function submitReelPost(page, composer) {
     await postBtnLocator.click();
   }
 
-  // Wait briefly for optional "Speak with people directly" popup
+  // Wait briefly for optional "Speak with people directly" popup or identity confirmation block
   for (let i = 0; i < 10; i++) {
     await sleep(1000);
+    await throwIfIdentityConfirmRequired(page);
     await dismissOptionalPopups(page);
     const stillInModal = await page.getByText(/Reel settings|Cài đặt thước phim|Create reel|Tạo thước phim/i).first().isVisible().catch(() => false);
     if (!stillInModal) break;
   }
+  await throwIfIdentityConfirmRequired(page);
   log('Đã gửi yêu cầu đăng Reel. Đang chờ Facebook xử lý...');
 }
 
@@ -782,6 +859,10 @@ async function waitAndOpenReadyReel(page, timeoutSec, seenHrefs = new Set()) {
     if (/content\/insights|notif_t=fb_shorts_video_processed/i.test(page.url())) {
       log('Đã mở trang Post insights của Reel.');
       return true;
+    }
+
+    if (attempt === 1) {
+      await throwIfIdentityConfirmRequired(page);
     }
 
     // Periodically reload the page so Facebook refreshes stale bell notifications
@@ -1301,9 +1382,11 @@ async function processRow(page, row) {
   }
 
   await switchIntoPageIfNeeded(page);
+  await throwIfIdentityConfirmRequired(page);
 
   const seenNotifs = new Set(await getReadyReelNotificationLinks(page));
   const composer = await openCreatePostAndAttachVideo(page, row.linkFile);
+  await throwIfIdentityConfirmRequired(page);
   await pasteCaption(page, composer, row.content);
   await submitReelPost(page, composer);
 

@@ -112,13 +112,14 @@ function getStateFilePath(acc) {
     : path.join(POSTER_DIR, 'states', `${acc.name}.json`);
 }
 
-function readSheetProgress(acc) {
-  const sf = getStateFilePath(acc);
+function readProgressFromStateFile(sf, source = 'sheet') {
+  if (!sf || !fs.existsSync(sf)) return { total: 0, done: 0, skipped: 0, error: 0, entries: [], latestTs: 0, source };
   const st = readJsonBomSafe(sf, null);
   const rows = st && st.rows && typeof st.rows === 'object' ? st.rows : {};
   let done = 0;
   let skipped = 0;
   let error = 0;
+  let latestTs = 0;
   const entries = [];
   for (const [rowNum, info] of Object.entries(rows)) {
     if (!info || typeof info !== 'object') continue;
@@ -127,6 +128,8 @@ function readSheetProgress(acc) {
     else if (status === 'skipped') skipped++;
     else if (status === 'error') error++;
     const tsRaw = info.finishedAt || info.skippedAt || info.failedAt || '';
+    const tsMs = Date.parse(tsRaw || 0) || 0;
+    if (tsMs > latestTs) latestTs = tsMs;
     entries.push({
       rowNum: Number(rowNum) || rowNum,
       status,
@@ -137,13 +140,55 @@ function readSheetProgress(acc) {
     });
   }
   entries.sort((a, b) => Number(a.rowNum) - Number(b.rowNum));
-  return { total: done + skipped + error, done, skipped, error, entries };
+  return { total: done + skipped + error, done, skipped, error, entries, latestTs, source };
+}
+
+function readSheetProgress(acc) {
+  return readProgressFromStateFile(getStateFilePath(acc), 'sheet');
+}
+
+function readLatestBatchProgress(acc, lb = null) {
+  const candidates = [];
+  if (lb?.statePath && fs.existsSync(lb.statePath)) {
+    candidates.push(lb.statePath);
+  }
+  if (fs.existsSync(QUEUE_DIR)) {
+    const prefix = `${acc.name}_`;
+    const files = fs.readdirSync(QUEUE_DIR)
+      .filter((f) => f.startsWith(prefix) && f.endsWith('.state.json'))
+      .map((f) => {
+        const full = path.join(QUEUE_DIR, f);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+        return { full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const f of files.slice(0, 5)) {
+      if (!candidates.includes(f.full)) candidates.push(f.full);
+    }
+  }
+  for (const sf of candidates) {
+    const p = readProgressFromStateFile(sf, 'batch');
+    if (p.total > 0) return p;
+  }
+  return { total: 0, done: 0, skipped: 0, error: 0, entries: [], latestTs: 0, source: 'batch' };
+}
+
+function readBestAccountProgress(acc, lb = null) {
+  const sheetProg = readSheetProgress(acc);
+  const batchProg = readLatestBatchProgress(acc, lb);
+  if (sheetProg.total === 0 && batchProg.total === 0) return sheetProg;
+  if (sheetProg.total === 0) return batchProg;
+  if (batchProg.total === 0) return sheetProg;
+  // Show whichever run finished a row more recently!
+  return batchProg.latestTs >= sheetProg.latestTs ? batchProg : sheetProg;
 }
 
 export function getAccountSheetProgress(name) {
   const acc = loadPosterAccounts().find((a) => a.name === name);
-  if (!acc) return { total: 0, done: 0, skipped: 0, error: 0, entries: [] };
-  return readSheetProgress(acc);
+  if (!acc) return { total: 0, done: 0, skipped: 0, error: 0, entries: [], source: 'sheet' };
+  const lb = loadLastBatches()[name] || null;
+  return readBestAccountProgress(acc, lb);
 }
 
 export function listPosterAccounts() {
@@ -164,7 +209,7 @@ export function listPosterAccounts() {
     }
     const savedPages = Array.isArray(pagesStore[a.name]) ? pagesStore[a.name] : [];
     const lb = lastBatches[a.name] || null;
-    const prog = readSheetProgress(a);
+    const prog = readBestAccountProgress(a, lb);
     return {
       name: a.name,
       enabled: a.enabled !== false,
@@ -183,7 +228,7 @@ export function listPosterAccounts() {
       startedAt: run ? run.startedAt : null,
       savedPagesCount: savedPages.length,
       pageCheckSummary,
-      sheetProgress: { total: prog.total, done: prog.done, skipped: prog.skipped, error: prog.error },
+      sheetProgress: { total: prog.total, done: prog.done, skipped: prog.skipped, error: prog.error, source: prog.source || 'sheet' },
       lastBatch: lb,
     };
   });

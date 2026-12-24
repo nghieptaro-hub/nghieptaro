@@ -6034,7 +6034,7 @@
         const pcBtnLabel = pc ? `📊 ${pc.admin ?? 0}✅ / ${(pc.missing ?? 0) + (pc.error ?? 0)}❌` : '📊 Báo cáo';
         const sp = a.sheetProgress || { total: 0, done: 0, skipped: 0, error: 0 };
         const spText = sp.total > 0
-          ? `<div data-fbact="progress" data-fbname="${esc(a.name)}" title="Bấm để xem chi tiết từng dòng thành công / bỏ qua / lỗi" style="margin-top:4px;padding:3px 6px;border-radius:6px;background:rgba(15,23,42,.85);border:1px solid ${sp.error > 0 ? 'rgba(239,68,68,.45)' : 'rgba(16,185,129,.35)'};font-size:10.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:4px;">
+          ? `<div data-fbact="progress" data-fbname="${esc(a.name)}" title="Nguồn: ${sp.source === 'batch' ? 'Batch phân phối gần nhất' : 'Google Sheet'} — Bấm để xem chi tiết từng dòng thành công / bỏ qua / lỗi" style="margin-top:4px;padding:3px 6px;border-radius:6px;background:rgba(15,23,42,.85);border:1px solid ${sp.error > 0 ? 'rgba(239,68,68,.45)' : 'rgba(16,185,129,.35)'};font-size:10.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:4px;">
                <span>Đã chạy: <b style="color:#f8fafc;">${sp.total}</b></span>
                <span><b style="color:#34d399;">${sp.done}✅</b> · <b style="color:#fbbf24;">${sp.skipped}⚠</b> · <b style="color:#f87171;">${sp.error}❌</b></span>
              </div>`

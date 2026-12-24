@@ -1666,6 +1666,35 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    function scheduleSelfRestart() {
+      // Wait briefly so HTTP response / SSE event flushes, then spawn a hidden fresh server.mjs after port frees.
+      setTimeout(() => {
+        try { server.close(() => {}); } catch {}
+        try {
+          if (process.platform === 'win32') {
+            const exeEsc = process.execPath.replace(/'/g, "''");
+            const dirEsc = __dirname.replace(/'/g, "''");
+            const child = spawn(
+              'powershell.exe',
+              ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Sleep -Milliseconds 1000; Start-Process -FilePath '${exeEsc}' -ArgumentList 'server.mjs' -WorkingDirectory '${dirEsc}' -WindowStyle Hidden`],
+              { detached: true, stdio: 'ignore', windowsHide: true }
+            );
+            child.unref();
+          } else {
+            const child = spawn(process.execPath, ['server.mjs'], {
+              cwd: __dirname,
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+          }
+        } catch (err) {
+          console.error('[AUTO-RESTART] Failed to respawn server.mjs:', err?.message || err);
+        }
+        process.exit(0);
+      }, 900).unref();
+    }
+
     if (req.method === 'POST' && p === '/api/apply-update') {
       const busy = getUpdateBusyReason();
       if (busy) return sendJson(res, 409, { error: busy });
@@ -1677,9 +1706,11 @@ const server = http.createServer(async (req, res) => {
         const local = loadLocalVersion();
         const { baseUrl, remote } = await fetchRemoteVersion();
         const result = await applyUpdateCore(local, baseUrl, remote);
-        pushLog(`✅ Đã cập nhật Reel Studio từ v${result.fromVersion} lên v${result.toVersion} (${result.updatedCount} file). Hãy đóng và mở lại Reel Studio!`, 'success', 'UPDATE');
+        pushLog(`✅ Đã cập nhật Reel Studio từ v${result.fromVersion} lên v${result.toVersion} (${result.updatedCount} file) — đang tự khởi động lại server!`, 'success', 'UPDATE');
         broadcast('auto_updated', result);
-        return sendJson(res, 200, result);
+        sendJson(res, 200, { ...result, autoRestarting: true });
+        scheduleSelfRestart();
+        return;
       } finally {
         _autoUpdateInFlight = false;
       }
@@ -3719,9 +3750,32 @@ async function runBackgroundAutoUpdate() {
         updatedCount: updatedFiles.length,
         restartRequired: true,
       };
-      console.log(`[AUTO-UPDATE] Đã tự cập nhật từ v${local.version} -> v${remote.version} (${updatedFiles.length} file).`);
-      pushLog(`🚀 Đã TỰ ĐỘNG cập nhật từ v${local.version} lên v${remote.version} (${updatedFiles.length} file) — đóng và mở lại Reel Studio để áp dụng!`, 'success', 'UPDATE');
-      broadcast('auto_updated', payload);
+      console.log(`[AUTO-UPDATE] Đã tự cập nhật từ v${local.version} -> v${remote.version} (${updatedFiles.length} file) — đang tự khởi động lại server.`);
+      pushLog(`🚀 Đã TỰ ĐỘNG cập nhật từ v${local.version} lên v${remote.version} (${updatedFiles.length} file) — đang tự khởi động lại server!`, 'success', 'UPDATE');
+      broadcast('auto_updated', { ...payload, autoRestarting: true });
+      setTimeout(() => {
+        try { server.close(() => {}); } catch {}
+        try {
+          if (process.platform === 'win32') {
+            const exeEsc = process.execPath.replace(/'/g, "''");
+            const dirEsc = __dirname.replace(/'/g, "''");
+            const child = spawn(
+              'powershell.exe',
+              ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Sleep -Milliseconds 1000; Start-Process -FilePath '${exeEsc}' -ArgumentList 'server.mjs' -WorkingDirectory '${dirEsc}' -WindowStyle Hidden`],
+              { detached: true, stdio: 'ignore', windowsHide: true }
+            );
+            child.unref();
+          } else {
+            const child = spawn(process.execPath, ['server.mjs'], {
+              cwd: __dirname,
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+          }
+        } catch {}
+        process.exit(0);
+      }, 900).unref();
     } finally {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
