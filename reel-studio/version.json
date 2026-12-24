@@ -1,6 +1,6 @@
 {
-    "version":  "1.6.5",
-    "note":  "Them nut 'Xoa da chon (N)' ngay ben canh 'Chon tat ca' / 'Chon Da dung' trong tab Ket qua & Xuat file (API POST /api/contents/bulk-delete xoa nhanh hang loat, van giu nguyen file .mp4 tren o dia).",
+    "version":  "1.6.6",
+    "note":  "Hien thi day du cot bao cao Page (3 bai gan nhat, Max View kem badge ⚡ Reach / 🔥 Len / 🔥🔥 No, TB View, Cach bai cuoi, TT) ngay ben ngoai muc A. PAGE DICH de check & chon dang lai nhanh.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",
