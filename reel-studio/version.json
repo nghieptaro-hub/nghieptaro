@@ -1,6 +1,6 @@
 {
-    "version":  "1.5.2",
-    "note":  "Start_ReelStudio.bat mo giao dien bang profile rieng kem co --disable-gpu --disable-direct-composition de triet de loi nhap nhay man hinh 4K (AMD RX 580 / MPO / DirectComposition) ma khong anh huong Chrome chinh hay render FFmpeg.",
+    "version":  "1.5.8",
+    "note":  "Them nut 'Mo' (Chrome thuong) tren tung the VIA (tab Dang FB Poster) de mo dung profile nick1..nick6 bang Google Chrome thuan tuy (khong gan Playwright/automation), giup dung Meofb va quan li Page binh thuong.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

@@ -568,6 +568,57 @@ export function openPosterExtensions(name) {
   }).unref();
 }
 
+/**
+ * Open a VIA's exact Chrome profile directly with plain Google Chrome — NO Playwright,
+ * NO CDP debugger, NO automation flags — so sites like Meofb work normally.
+ */
+export function openPosterNormalChrome(name) {
+  if (activeWorkers.has(name)) {
+    throw new Error(`Nick "${name}" đang chạy tự động — hãy bấm "■ Dừng" trước khi mở Chrome thường (tránh khóa profile).`);
+  }
+  const acc = loadPosterAccounts().find((a) => a.name === name);
+  if (!acc) throw new Error(`Không tìm thấy nick "${name}".`);
+  const chromeExe = findChromeExe();
+  if (!chromeExe) throw new Error('Không tìm thấy Google Chrome trên máy.');
+  const profDir = getProfileDir(acc);
+  fs.mkdirSync(profDir, { recursive: true });
+
+  const args = [
+    `--user-data-dir=${profDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+  ];
+
+  // If VIA uses a proxy, forward host:port (never log or echo proxy credentials!)
+  let hasAuthProxy = false;
+  const rawProxy = String(acc.proxy || '').trim();
+  if (rawProxy) {
+    let norm = rawProxy;
+    if (!/^[a-z0-9]+:\/\//i.test(norm)) {
+      const parts = norm.split(':');
+      if (parts.length === 4) norm = `http://${parts[2]}:${parts[3]}@${parts[0]}:${parts[1]}`;
+      else norm = `http://${norm}`;
+    }
+    try {
+      const u = new URL(norm);
+      if (u.hostname && u.port) {
+        args.push(`--proxy-server=${u.protocol}//${u.hostname}:${u.port}`);
+        hasAuthProxy = Boolean(u.username || u.password);
+      }
+    } catch {
+      // ignore malformed proxy here; Chrome still opens
+    }
+  }
+  args.push('https://www.facebook.com/');
+
+  const child = spawn(chromeExe, args, {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  return { ok: true, hasAuthProxy };
+}
+
 // ================= PER-PAGE POSTED HISTORY & REAL REELS SCANNER =================
 function findChromeExe() {
   const candidates = [
@@ -738,6 +789,184 @@ export function deletePostedHistoryItem(historyId) {
   if (next.length === hist.length) return false;
   savePostedHistory(next);
   return true;
+}
+
+/**
+ * Restore the exact previous (Page ↔ Video + Caption + Link Chap 1) pairs for one VIA.
+ * Prefers the newest multi-row queue CSV in outputs/fb_queue/<name>_*.csv (so a quick
+ * 1-video "Đăng lại ngay" click never hides yesterday's full 44-row batch!), then falls
+ * back to any 1-row CSV, then to posted_history.json grouped by Page.
+ */
+export function loadPreviousPairsForAccount(name) {
+  const accName = String(name || '').trim();
+  if (!validPosterName(accName)) throw new Error('Tên VIA không hợp lệ.');
+
+  const blockedKeys = getBlockedPageKeys();
+  const hist = loadPostedHistory();
+  const metaByFile = new Map();
+  for (const h of hist) {
+    if (!h.videoPath) continue;
+    const fk = String(h.videoPath).toLowerCase();
+    if (!metaByFile.has(fk)) {
+      metaByFile.set(fk, {
+        itemId: String(h.itemId || ''),
+        presetName: String(h.presetName || ''),
+        title: String(h.title || ''),
+      });
+    }
+  }
+
+  const readCsvBatchRows = (csvPath) => {
+    try {
+      const text = fs.readFileSync(csvPath, 'utf8');
+      const records = parseCsv(text);
+      if (records.length < 3) return [];
+      const headers = records[1].map((h) => String(h || '').trim().toLowerCase());
+      const findCol = (cands, fb) => {
+        const i = headers.findIndex((h) => cands.some((c) => h.includes(c)));
+        return i >= 0 ? i : fb;
+      };
+      const colId = findCol(['id'], 0);
+      const colPage = findCol(['page'], 1);
+      const colFile = findCol(['link file', 'file', 'video'], 2);
+      const colCap = findCol(['conten', 'content', 'caption'], 3);
+      const colChap = findCol(['chap', 'link chap', 'comment'], 4);
+      const out = [];
+      for (let i = 2; i < records.length; i++) {
+        const r = records[i];
+        const pageUrl = String(r[colPage] ?? '').trim();
+        const videoPath = String(r[colFile] ?? '').trim();
+        if (!pageUrl || !videoPath) continue;
+        out.push({
+          id: String(r[colId] ?? '').trim() || `R${i - 1}`,
+          pageUrl,
+          videoPath,
+          caption: String(r[colCap] ?? '').replace(/\r\n/g, '\n').trim(),
+          chapUrl: String(r[colChap] ?? '').trim(),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  let rawRows = [];
+  let source = '';
+  let sourceLabel = '';
+  let batchTime = '';
+
+  if (fs.existsSync(QUEUE_DIR)) {
+    const prefix = `${accName}_`;
+    const candidates = fs.readdirSync(QUEUE_DIR)
+      .filter((f) => f.startsWith(prefix) && f.endsWith('.csv'))
+      .map((f) => {
+        const full = path.join(QUEUE_DIR, f);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+        return { f, full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    let firstSingle = null;
+    for (const c of candidates) {
+      const parsed = readCsvBatchRows(c.full);
+      if (parsed.length >= 2) {
+        rawRows = parsed;
+        source = 'queue_csv';
+        batchTime = new Date(c.mtimeMs).toISOString();
+        sourceLabel = `${c.f} (${new Date(c.mtimeMs).toLocaleString('vi-VN')})`;
+        break;
+      }
+      if (!firstSingle && parsed.length === 1) {
+        firstSingle = { c, parsed };
+      }
+    }
+    if (rawRows.length === 0 && firstSingle) {
+      rawRows = firstSingle.parsed;
+      source = 'queue_csv';
+      batchTime = new Date(firstSingle.c.mtimeMs).toISOString();
+      sourceLabel = `${firstSingle.c.f} (${new Date(firstSingle.c.mtimeMs).toLocaleString('vi-VN')})`;
+    }
+  }
+
+  // Fallback to posted_history.json (newest entry per Page for this VIA)
+  if (rawRows.length === 0) {
+    const seenPage = new Set();
+    const accKey = accName.toLowerCase();
+    for (const h of hist) {
+      if (String(h.account || '').trim().toLowerCase() !== accKey) continue;
+      const pk = normPageKey(h.pageUrl);
+      if (!pk || seenPage.has(pk)) continue;
+      if (!h.videoPath) continue;
+      seenPage.add(pk);
+      rawRows.push({
+        id: String(h.pageId || '').trim() || `R${rawRows.length + 1}`,
+        pageUrl: String(h.pageUrl || '').trim(),
+        videoPath: String(h.videoPath || '').trim(),
+        caption: String(h.caption || '').trim(),
+        chapUrl: String(h.chapUrl || '').trim(),
+        itemId: String(h.itemId || ''),
+        presetName: String(h.presetName || ''),
+        videoName: String(h.title || ''),
+      });
+    }
+    if (rawRows.length > 0) {
+      source = 'posted_history';
+      sourceLabel = 'lịch sử đăng gần nhất theo từng Page';
+    }
+  }
+
+  if (rawRows.length === 0) {
+    return {
+      ok: true,
+      account: accName,
+      source: 'none',
+      sourceLabel: '',
+      batchTime: '',
+      rows: [],
+      skippedBlocked: 0,
+      skippedMissingVideo: 0,
+    };
+  }
+
+  let skippedBlocked = 0;
+  let skippedMissingVideo = 0;
+  const rows = [];
+  for (let i = 0; i < rawRows.length; i++) {
+    const r = rawRows[i];
+    if (blockedKeys.has(normPageKey(r.pageUrl))) {
+      skippedBlocked++;
+      continue;
+    }
+    if (!fs.existsSync(r.videoPath)) {
+      skippedMissingVideo++;
+      continue;
+    }
+    const meta = metaByFile.get(String(r.videoPath).toLowerCase()) || {};
+    rows.push({
+      account: accName,
+      id: r.id || `R${i + 1}`,
+      pageUrl: r.pageUrl,
+      videoPath: r.videoPath,
+      videoName: r.videoName || meta.title || path.basename(r.videoPath, path.extname(r.videoPath)),
+      presetName: r.presetName || meta.presetName || '',
+      caption: r.caption || '',
+      chapUrl: r.chapUrl || '',
+      itemId: r.itemId || meta.itemId || '',
+    });
+  }
+
+  return {
+    ok: true,
+    account: accName,
+    source,
+    sourceLabel,
+    batchTime,
+    rows,
+    skippedBlocked,
+    skippedMissingVideo,
+  };
 }
 
 export function getPostedHistoryStats() {

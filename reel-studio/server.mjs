@@ -32,6 +32,7 @@ import {
   wipePosterAccountData,
   openPosterLogin,
   openPosterExtensions,
+  openPosterNormalChrome,
   loadLastBatches,
   loadBlockedPages,
   getBlockedPageKeys,
@@ -43,6 +44,7 @@ import {
   getPagePostedHistory,
   getPostedHistoryStats,
   deletePostedHistoryItem,
+  loadPreviousPairsForAccount,
   scanPageReels,
 } from './fb_poster_bridge.mjs';
 
@@ -2245,7 +2247,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, started, skipped });
     }
 
-    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state|wipe-data)$/);
+    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|open-chrome|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state|wipe-data)$/);
     if (req.method === 'POST' && posterActMatch) {
       const name = decodeURIComponent(posterActMatch[1]);
       const action = posterActMatch[2];
@@ -2279,6 +2281,11 @@ const server = http.createServer(async (req, res) => {
           openPosterExtensions(name);
           pushFbLog(name, 'Đã mở cửa sổ cài tiện ích (Extension) cho profile này.', 'info');
           return sendJson(res, 200, { ok: true });
+        }
+        if (action === 'open-chrome') {
+          const rOpen = openPosterNormalChrome(name);
+          pushFbLog(name, `🌐 Đã mở Chrome thường (không Playwright/automation) cho profile "${name}" — dùng Meofb bình thường, nhớ đóng cửa sổ trước khi chạy đăng bài tự động.${rOpen.hasAuthProxy ? ' (Nếu Proxy hỏi mật khẩu, hãy tự đăng nhập.)' : ''}`, 'info');
+          return sendJson(res, 200, rOpen);
         }
         if (['check-pages', 'run-sheet', 'test-sheet', 'dry-run', 'retry-skipped'].includes(action)) {
           if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
@@ -2345,6 +2352,17 @@ const server = http.createServer(async (req, res) => {
         }
       } catch (err) {
         return sendJson(res, 409, { error: err?.message || String(err) });
+      }
+    }
+
+    const prevPairsMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/previous-pairs$/);
+    if (req.method === 'GET' && prevPairsMatch) {
+      const name = decodeURIComponent(prevPairsMatch[1]);
+      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
+      try {
+        return sendJson(res, 200, loadPreviousPairsForAccount(name));
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || String(err) });
       }
     }
 
@@ -2419,7 +2437,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const stamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
+      const stamp = `${new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 17)}_${crypto.randomBytes(2).toString('hex')}`;
       const results = [];
       const accList = loadPosterAccounts();
       const allContentsList = await buildAllContents({ onlyComplete: false });

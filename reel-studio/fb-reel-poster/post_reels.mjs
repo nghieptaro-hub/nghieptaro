@@ -258,6 +258,21 @@ async function waitForUserIfBlocked(page) {
   const issue = await checkForBlockOrLogin(page);
   if (!issue) return;
   log(`⚠️ TẠM DỪNG: ${issue}`);
+  if (!process.stdin.isTTY) {
+    // Spawned from Reel Studio (no terminal to press Enter) — poll automatically up to 180s
+    log('⏳ Đang tự chờ bạn hoàn tất trên cửa sổ Chrome (tối đa 3 phút, xong sẽ tự chạy tiếp)...');
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      await sleep(3000);
+      const stillBlocked = await checkForBlockOrLogin(page);
+      if (!stillBlocked) {
+        log('✅ Đã vượt qua bước đăng nhập/xác minh — tự động tiếp tục đăng bài!');
+        await sleep(2000);
+        return;
+      }
+    }
+    throw new Error(`Hết 3 phút chờ trên trang đăng nhập/xác minh Facebook: ${issue}`);
+  }
   await askEnter('Sau khi bạn xử lý xong trong cửa sổ Chrome, nhấn Enter để tiếp tục... ');
 }
 
@@ -271,23 +286,123 @@ async function dismissOptionalPopups(page) {
   }
 }
 
-async function switchIntoPageIfNeeded(page) {
-  // Look for "Switch Now" / "Switch" button inside main page area
-  const switchBtn = page.getByRole('button', { name: /^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i }).first();
-  if (await switchBtn.isVisible().catch(() => false)) {
-    log('Đang chuyển sang quản lý Page ("Switch Now")...');
-    await switchBtn.click();
-    // Wait for page switch reload / UI transition
-    await page.waitForLoadState('domcontentloaded').catch(() => {});
-    await sleep(4000);
-    // Sometimes a confirmation button appears inside a modal
-    const confirmSwitch = page.getByRole('dialog').getByRole('button', { name: /^(Switch|Chuyển)$/i }).first();
-    if (await confirmSwitch.isVisible().catch(() => false)) {
-      await confirmSwitch.click();
-      await sleep(4000);
+async function dismissAnnouncementPopups(page) {
+  // Close harmless FB announcement dialogs (e.g., "Page Published" after appeal) that cover the Create post modal.
+  const closed = await page.evaluate(() => {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter((d) => {
+      const r = d.getBoundingClientRect();
+      return r.width > 120 && r.height > 80;
+    });
+    for (const d of dialogs) {
+      const txt = (d.innerText || '').trim();
+      if (!txt) continue;
+      // Never touch the composer dialog itself!
+      if (/Create post|Create reel|Tạo bài viết|Tạo thước phim|Uploaded media|Your reel is safe/i.test(txt)) continue;
+      if (!/Page Published|Trang đã được đăng|reviewing your appeal|has been published|Welcome to your new Page|Chào mừng đến với Trang|Now you're managing|Bạn hiện đang quản lý/i.test(txt)) continue;
+      const closeBtn = d.querySelector('[aria-label="Close"], [aria-label="Đóng"]')
+        || [...d.querySelectorAll('button, [role="button"]')].find((b) => /^(Close|Đóng|OK|Got it|Đã hiểu|Not now|Lúc khác)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim()));
+      if (closeBtn) {
+        closeBtn.click();
+        return txt.slice(0, 60).replace(/\s+/g, ' ');
+      }
     }
-    await waitForUserIfBlocked(page);
+    return '';
+  }).catch(() => '');
+  if (closed) {
+    log(`Đã tự đóng popup thông báo Facebook: "${closed}"`);
+    await sleep(900);
   }
+  return Boolean(closed);
+}
+
+async function switchIntoPageIfNeeded(page) {
+  const isAlreadyManaging = async () => {
+    const hasComposer = await page.locator(
+      '[role="button"]:has-text("What\'s on your mind"), [role="button"]:has-text("Bạn đang nghĩ gì")'
+    ).first().isVisible().catch(() => false);
+    if (hasComposer) return true;
+    const hasSideHint = await page.locator('text=/Switch into .* Page|Chuyển sang Trang/i').first().isVisible().catch(() => false);
+    return !hasSideHint;
+  };
+
+  const findSwitchButton = async () => {
+    const switchNow = page.locator(
+      'button:has-text("Switch Now"), [role="button"]:has-text("Switch Now"), button:has-text("Chuyển ngay"), [role="button"]:has-text("Chuyển ngay")'
+    ).first();
+    if (await switchNow.isVisible().catch(() => false)) return switchNow;
+    const sideHint = await page.locator('text=/Switch into .* Page|Chuyển sang Trang/i').first().isVisible().catch(() => false);
+    if (sideHint) {
+      const sideBtn = page.locator('[role="button"], button').filter({ hasText: /^(Switch|Chuyển|Switch Now|Chuyển ngay)$/i }).first();
+      if (await sideBtn.isVisible().catch(() => false)) return sideBtn;
+    }
+    const exactSwitchRole = page.getByRole('button', { name: /^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i }).first();
+    if (await exactSwitchRole.isVisible().catch(() => false)) return exactSwitchRole;
+    return null;
+  };
+
+  // Wait briefly for either composer or Switch button to render
+  let targetBtn = null;
+  const waitDeadline = Date.now() + 5000;
+  while (Date.now() < waitDeadline) {
+    await dismissAnnouncementPopups(page);
+    targetBtn = await findSwitchButton();
+    if (targetBtn) break;
+    const hasComposer = await page.locator(
+      '[role="button"]:has-text("What\'s on your mind"), [role="button"]:has-text("Bạn đang nghĩ gì")'
+    ).first().isVisible().catch(() => false);
+    if (hasComposer) return;
+    await sleep(400);
+  }
+
+  if (!targetBtn) return;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await dismissAnnouncementPopups(page);
+    const btn = await findSwitchButton();
+    if (!btn) break;
+    log(`Đang chuyển sang quản lý Page ("Switch", lần ${attempt}/3)...`);
+    try {
+      if (attempt === 1) {
+        await btn.click({ timeout: 8000 });
+      } else if (attempt === 2) {
+        await btn.scrollIntoViewIfNeeded().catch(() => {});
+        await btn.click({ force: true, timeout: 8000 });
+      } else {
+        await page.evaluate(() => {
+          const all = [...document.querySelectorAll('button, [role="button"]')];
+          const hit = all.find((b) => {
+            const t = (b.textContent || b.getAttribute('aria-label') || '').trim();
+            if (!/^(Switch Now|Switch|Chuyển ngay|Chuyển)$/i.test(t)) return false;
+            const r = b.getBoundingClientRect();
+            return r.width > 20 && r.height > 15;
+          });
+          if (hit) hit.click();
+        }).catch(() => {});
+      }
+    } catch {
+      // retry next attempt
+    }
+    await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
+    await sleep(3000);
+
+    // Handle confirmation modal if Facebook asks to confirm Switch
+    const confirmSwitch = page.getByRole('dialog').locator('button, [role="button"]').filter({ hasText: /^(Switch|Chuyển|Switch Now|Chuyển ngay)$/i }).first();
+    if (await confirmSwitch.isVisible().catch(() => false)) {
+      log('Xác nhận bấm "Switch" trong popup...');
+      await confirmSwitch.click({ timeout: 8000 }).catch(() => {});
+      await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
+      await sleep(3500);
+    }
+
+    await dismissAnnouncementPopups(page);
+    await waitForUserIfBlocked(page);
+
+    if (await isAlreadyManaging()) {
+      log('✅ Đã chuyển sang quyền quản lý Page.');
+      return;
+    }
+  }
+  log('⚠️ Chưa xác nhận chuyển được sang quyền quản lý Page sau 3 lần bấm "Switch".');
 }
 
 async function openCreatePostAndAttachVideo(page, videoPath) {
@@ -368,6 +483,7 @@ async function openCreatePostAndAttachVideo(page, videoPath) {
   const baseNameLower = path.basename(videoPath).toLowerCase();
 
   while (Date.now() < deadline) {
+    await dismissAnnouncementPopups(page);
     const check = await page.evaluate((bName) => {
       const isFullCreatePage = /\/post\/create|\/reels\/create/i.test(location.pathname || '');
       const dlg = isFullCreatePage
@@ -1328,6 +1444,7 @@ async function main() {
   await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
   await sleep(2500);
   await waitForUserIfBlocked(page);
+  log(`Đã kiểm tra phiên Facebook xong — bắt đầu mở Page đích (${targetRows.length} dòng)...`);
 
   let processedCount = 0;
   let skippedCount = 0;
