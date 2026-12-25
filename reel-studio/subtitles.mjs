@@ -62,7 +62,7 @@ function escapeAssText(s) {
   return String(s || '').replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}').replace(/\r?\n/g, '\\N');
 }
 
-function extractWav16k(videoPath, wavPath, previewSeconds = 0) {
+function extractWav16k(videoPath, wavPath, previewSeconds = 0, onChild = () => {}) {
   return new Promise((resolve, reject) => {
     const ffmpeg = resolveBinary('ffmpeg');
     if (!ffmpeg) return reject(new Error('Không tìm thấy ffmpeg.'));
@@ -70,6 +70,7 @@ function extractWav16k(videoPath, wavPath, previewSeconds = 0) {
     if (previewSeconds > 0) args.push('-t', String(previewSeconds));
     args.push('-i', videoPath, '-vn', '-af', 'highpass=f=80,lowpass=f=7500,loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath);
     const child = spawn(ffmpeg, args, { windowsHide: true });
+    try { onChild(child); } catch {}
     let err = '';
     child.stderr.on('data', (c) => { err += c.toString('utf8'); });
     child.on('error', reject);
@@ -96,6 +97,7 @@ export async function transcribeVideo({
   speed = 1,
   previewSeconds = 0,
   onLog = () => {},
+  onChild = () => {},
 }) {
   const { cli, model, modelId: usedModelId, langLock, ready } = resolveWhisper(modelId);
   if (!ready) {
@@ -108,7 +110,7 @@ export async function transcribeVideo({
 
   try {
     onLog('Đang tách & lọc tạp âm 16kHz để nhận diện lời thoại chuẩn hơn...');
-    await extractWav16k(videoPath, wavPath, previewSeconds);
+    await extractWav16k(videoPath, wavPath, previewSeconds, onChild);
 
     onLog(`Đang chạy Whisper offline (model: ${usedModelId}, ngôn ngữ: ${effectiveLang})...`);
     const args = [
@@ -125,6 +127,7 @@ export async function transcribeVideo({
     ];
     await new Promise((resolve, reject) => {
       const child = spawn(cli, args, { windowsHide: true });
+      try { onChild(child); } catch {}
       let err = '';
       child.stderr.on('data', (c) => { err += c.toString('utf8'); });
       child.on('error', reject);

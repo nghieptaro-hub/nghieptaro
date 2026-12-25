@@ -1,6 +1,6 @@
 {
-    "version":  "1.8.5",
-    "note":  "Them 2 nut 'Lat ngang' (⇄) va 'Lat doc' (⇅) cho tung lop anh phu (anh tinh & Frame Video), xem truoc truc tiep tren Canvas va khop 1:1 voi FFmpeg hflip/vflip.",
+    "version":  "1.9.3",
+    "note":  "Huy Job dung NGAY LAP TUC (<1s): ngat tuc thi yt-dlp, FFmpeg, Whisper, dong Chrome TTC va xoa sach hang doi TTC dang cho, khoa persistJob khong ghi de trang thai 'cancelled'.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

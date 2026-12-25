@@ -5,12 +5,12 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { downloadReel, resolveBinary, unwrapRedirectUrl } from './downloader.mjs';
+import { downloadReel, resolveBinary, unwrapRedirectUrl, stripVideoMetadata } from './downloader.mjs';
 import { renderWithPreset, probeVideo, resolveEsrgan } from './renderer.mjs';
 import { exportExcel, exportCsv, formatCaptionWithCta } from './exporter.mjs';
 import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.mjs';
 import { scrapeStoryUrl } from './scraper.mjs';
-import { openTtcLogin, autoLoginTtcStudio, fetchTtcWebsites, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
+import { openTtcLogin, autoLoginTtcStudio, fetchTtcWebsites, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, cancelPendingTtcTasks, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
 import { openFbLogin, getFbStatus, extractLinkFromReelComments } from './fb_comments.mjs';
 import {
   isPosterAvailable,
@@ -296,7 +296,7 @@ async function enrichContentItem(it, batchId, batchDate) {
     } catch {}
   }
   const cStatus = hasOut ? computeContentStatus(it) : (it.contentStatus === 'archived' ? 'archived' : 'no_video');
-  const formattedCap = formatCaptionWithCta(it.cleanCaption || it.rawCaption || '', it.chapUrl || '');
+  const formattedCap = formatCaptionWithCta(it.cleanCaption ?? it.rawCaption ?? '');
   return {
     ...it,
     cleanCaption: formattedCap,
@@ -872,6 +872,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     .filter(Boolean);
 
   const persistJob = () => {
+    if (ctrl.cancelled) return;
     const idx = jobs.findIndex((j) => j.id === jobId);
     if (idx >= 0) jobs[idx] = job;
     saveJobs(jobs);
@@ -893,10 +894,12 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     }
     for (const it of (job.items || [])) {
       if (it.status === 'done' && it.outputPath && fs.existsSync(it.outputPath)) continue;
-      if (['pending', 'queued_render', 'rendering', 'cancelled'].includes(it.status)) {
+      if (['pending', 'queued_render', 'rendering', 'cancelled', 'waiting_article'].includes(it.status)) {
         const parentReel = (job.reels || []).find((r) => r.url === it.reelUrl);
-        it.status = (parentReel?.status === 'downloaded' && (it.sourceVideoPath || parentReel?.meta?.videoPath)) ? 'queued_render' : 'pending';
-        if (it.status === 'queued_render' && !it.sourceVideoPath && parentReel?.meta?.videoPath) {
+        const dlReady = parentReel?.status === 'downloaded' && (it.sourceVideoPath || parentReel?.meta?.videoPath);
+        const needScrapeFirst = job.autoScrape !== false && !job.skipDownloadAndScrape && parentReel?.scrapeStatus !== 'done';
+        it.status = dlReady ? (needScrapeFirst ? 'waiting_article' : 'queued_render') : 'pending';
+        if (dlReady && !it.sourceVideoPath && parentReel?.meta?.videoPath) {
           it.sourceVideoPath = parentReel.meta.videoPath;
         }
         it.progress = 0;
@@ -1006,6 +1009,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
               modelId: preset.subModel || 'small.en',
               speed: preset.speed || 1,
               onLog: (m) => pushLog(m, 'info', jobId),
+              onChild: (child) => ctrl.children.add(child),
             });
             precomputedWords = tr.words;
             subCache.set(cacheKey, precomputedWords);
@@ -1028,9 +1032,15 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
             }
           },
         });
+        // Final lossless metadata scrub right after render before publishing to output/export!
+        const finalStrip = await stripVideoMetadata(outPath).catch(() => ({ ok: false }));
+        if (finalStrip?.ok) {
+          pushLog(`🛡 Đã xóa sạch Metadata lần cuối (sau render): ${outName}`, 'info', jobId);
+        }
         const parentReel = job.reels.find((r) => r.url === item.reelUrl);
         item.metaStrippedL1 = Boolean(item.metaStrippedL1 || parentReel?.meta?.metadataStripped);
-        item.metaStrippedL2 = Boolean(rRes?.metadataCleaned);
+        item.metaStrippedL2 = Boolean(rRes?.metadataCleaned || finalStrip?.ok);
+        item.metaStrippedFinal = Boolean(finalStrip?.ok);
         item.status = 'done';
         item.progress = 100;
         item.outputPath = outPath;
@@ -1065,7 +1075,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     }
     wakeRenderWorkers();
   } else {
-  const dlConc = Math.max(1, Math.min(4, jobConc, job.reels.length));
+  const dlConc = Math.max(1, Math.min(4, job.reels.length));
   pushLog(`📥 [Bước 1/3] Bắt đầu tải ${job.reels.length} video song song (${dlConc} luồng)...`, 'info', jobId);
   let dlCursor = 0;
   const runDownloadWorker = async () => {
@@ -1087,12 +1097,14 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
           outDir: path.join(DOWNLOADS_DIR, jobId),
           cookiesPath: settings.cookiesPath || '',
           onLog: (m) => pushLog(m, 'info', `REEL#${i + 1}`),
+          onChild: (child) => ctrl.children.add(child),
         });
         reel.status = 'downloaded';
         reel.meta = dl;
         reel.sourceUrl = (dl.sourceUrls && dl.sourceUrls[0]) || '';
         reelCache.set(reel.url, dl);
 
+        const mustWaitScrapeNow = job.autoScrape !== false && !job.skipDownloadAndScrape;
         for (const item of job.items) {
           if (item.reelUrl === reel.url) {
             item.reelId = dl.id;
@@ -1101,7 +1113,8 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
             item.sourceUrls = dl.sourceUrls;
             item.sourceVideoPath = dl.videoPath;
             if (job.targetProject) item.project = job.targetProject;
-            item.status = 'queued_render';
+            // Strict gate: ONLY queue render immediately if autoScrape is OFF; otherwise wait until scrape succeeds!
+            item.status = mustWaitScrapeNow ? 'waiting_article' : 'queued_render';
           }
         }
         persistJob();
@@ -1128,9 +1141,9 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     const readyIndices = job.reels
       .map((r, idx) => (r.status === 'downloaded' ? idx : -1))
       .filter((idx) => idx >= 0);
-    const scrapeConc = Math.max(1, Math.min(8, jobConc, readyIndices.length));
+    const scrapeConc = Math.max(1, Math.min(8, readyIndices.length));
     if (job.autoScrape !== false || job.autoPublishTtc) {
-      pushLog(`📰 [Bước 2/3] Cào báo song song ${scrapeConc} luồng${job.autoPublishTtc ? ' + đăng TTC gối đầu (1 phiên Chrome ấm)' : ''} cho ${downloadedCount} video...`, 'info', jobId);
+      pushLog(`📰 [Bước 2/3] Cào báo song song ${scrapeConc} luồng${job.autoPublishTtc ? ' + đăng TTC gối đầu (render chạy song song ngay khi cào xong!)' : ''} cho ${downloadedCount} video...`, 'info', jobId);
     }
 
     let scCursor = 0;
@@ -1330,10 +1343,37 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
         }
         persistJob();
 
-        // Overlap TTC Studio publishing into warm FIFO queue while remaining stories keep scraping in parallel!
+        const mustWaitScrapeHere = job.autoScrape !== false && !job.skipDownloadAndScrape;
+        const canRenderReel = !mustWaitScrapeHere || reel.scrapeStatus === 'done';
+
+        // Strict gate: if scraping did NOT succeed, DO NOT render or publish TTC yet!
+        if (!canRenderReel) {
+          for (const item of job.items) {
+            if (item.reelUrl === reel.url && item.status !== 'done') {
+              item.status = 'waiting_article';
+              item.error = '';
+            }
+          }
+          persistJob();
+          pushLog(`⏸ Chưa cào được báo cho #${i + 1} — tạm hoãn render! Hãy dán link báo thủ công ở cột 3 rồi bấm "▶ Gắn link & Tiếp tục render".`, 'warn', `CÀO#${i + 1}`);
+          continue;
+        }
+
+        // Scrape succeeded (or autoScrape is OFF) -> IMMEDIATELY start rendering in parallel with TTC queue!
+        // (Link Chap 1 is metadata for Excel/CSV/poster, NOT burned into pixels, so GPU never sits idle waiting for TTC!)
+        for (const item of job.items) {
+          if (item.reelUrl === reel.url && item.status === 'waiting_article') {
+            item.status = 'queued_render';
+          }
+        }
+        persistJob();
+        if (!ctrl.cancelled) {
+          enqueueRenderForReel(reel.url);
+        }
+
+        // Overlap TTC Studio publishing into warm FIFO queue while GPU renders & remaining stories scrape in parallel!
         await waitIfPaused();
         if (!ctrl.cancelled && !skipTtcForReuse && job.autoPublishTtc && primarySrc && !job.pauseForReview && !(isResume && reel.chap1Url)) {
-          const isTree = /treeiq\.biz/i.test(primarySrc);
           const qInfo = getTtcQueueStatus();
           reel.ttcStatus = qInfo.total > 0 ? 'queued' : 'publishing';
           persistJob();
@@ -1343,11 +1383,15 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
               const settingsNow = loadSettings();
               const cms = settingsNow.cmsConfig || {};
               const maxCh = Math.max(1, Math.min(20, Number(job.maxChapters || 20) || 20));
-              // Reuse already-scraped chapter URLs for non-TreeIQ sites to avoid redundant network fetches!
+              // Reuse already-scraped chapter URLs (including TreeIQ!) to skip redundant crawling & slow TTC widget!
               let chUrls;
-              if (!isTree && scrapedChapterUrls.length > 0) {
-                chUrls = [...new Set(scrapedChapterUrls)].slice(0, Math.min(20, maxCh));
-                pushLog(`⚡ Dùng lại ${chUrls.length} link chương đã cào sẵn cho TTC Studio.`, 'info', `TTC#${i + 1}`);
+              if (scrapedChapterUrls.length > 0) {
+                const uniq = [...new Set(scrapedChapterUrls)];
+                if (primarySrc && /^https:\/\//i.test(primarySrc) && !uniq.includes(primarySrc) && /chapter[-_/\s]*2\b/i.test(uniq[0] || '')) {
+                  uniq.unshift(primarySrc);
+                }
+                chUrls = uniq.slice(0, Math.min(20, maxCh));
+                pushLog(`⚡ Dùng thẳng ${chUrls.length} link chương đã cào sẵn cho TTC Studio (bỏ qua quét lại).`, 'info', `TTC#${i + 1}`);
               } else {
                 chUrls = await discoverChapterUrlsForTtc({
                   startUrl: primarySrc,
@@ -1361,6 +1405,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
                 scrapedJsonPath: reel.scraped?.jsonPath || '',
                 portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
                 siteId: cms.siteId || '',
+                targetDomain: cms.domain || '',
                 cmsEmail: cms.email || '',
                 cmsPassword: cms.password || '',
                 maxChapters: maxCh,
@@ -1381,17 +1426,14 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
               }
               pushLog(`🎉 TTC Studio xong #${i + 1} — Link Chap 1: ${pub.chap1Url || '(trống)'}`, 'success', `TTC#${i + 1}`);
             } catch (ttcErr) {
+              if (ctrl.cancelled) return;
               reel.ttcStatus = 'error';
               reel.ttcError = ttcErr?.message || String(ttcErr);
               pushLog(`⚠️ TTC Studio #${i + 1} lỗi: ${reel.ttcError}`, 'warn', `TTC#${i + 1}`);
             }
             persistJob();
-            enqueueRenderForReel(reel.url);
           })();
           ttcPromises.push(pTtc);
-        } else if (!ctrl.cancelled) {
-          // No TTC publish pending for this Reel — start rendering immediately!
-          enqueueRenderForReel(reel.url);
         }
       }
     };
@@ -1407,10 +1449,16 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
   }
   } // end if (!job.skipDownloadAndScrape)
 
-  // Flush any remaining queued_render items (e.g. if Step 2 was skipped) and wait for all render workers to drain
+  // Flush any remaining queued_render items (ONLY if scrape gate is satisfied!) and wait for all render workers to drain
+  const mustWaitScrapeFinal = job.autoScrape !== false && !job.skipDownloadAndScrape;
   if (!ctrl.cancelled) {
     for (const it of job.items) {
       if (it.status === 'queued_render' && !enqueuedItemIds.has(it.itemId)) {
+        const pr = job.reels.find((r) => r.url === it.reelUrl);
+        if (mustWaitScrapeFinal && pr?.scrapeStatus !== 'done') {
+          it.status = 'waiting_article';
+          continue;
+        }
         enqueuedItemIds.add(it.itemId);
         renderQueue.push(it);
       }
@@ -1437,11 +1485,141 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
   }
 
   const errCount = job.items.filter((it) => it.status === 'error').length;
-  job.status = ctrl.cancelled ? 'cancelled' : (doneItems.length > 0 ? (errCount > 0 ? 'partial' : 'done') : 'error');
+  const waitingCount = job.items.filter((it) => it.status === 'waiting_article').length;
+  job.status = ctrl.cancelled
+    ? 'cancelled'
+    : (waitingCount > 0 ? 'partial' : (doneItems.length > 0 ? (errCount > 0 ? 'partial' : 'done') : 'error'));
   job.finishedAt = new Date().toISOString();
   persistJob();
   activeJobs.delete(jobId);
-  pushLog(`🏁 Job ${jobId} kết thúc (${doneItems.length}/${job.items.length} thành công, ${errCount} lỗi).`, 'info', jobId);
+  pushLog(`🏁 Job ${jobId} kết thúc (${doneItems.length}/${job.items.length} thành công${waitingCount ? `, ${waitingCount} chờ link báo` : ''}, ${errCount} lỗi).`, 'info', jobId);
+}
+
+async function renderWaitingItemsForReel(jobId, reelIdx) {
+  const settings = loadSettings();
+  const presets = loadPresets();
+  const jobs = loadJobs();
+  const job = jobs.find((j) => j.id === jobId);
+  if (!job || !job.reels || !job.reels[reelIdx]) return 0;
+  const reel = job.reels[reelIdx];
+  const jobOutDir = job.jobOutDir || path.join(job.outputDir || OUTPUTS_DIR, jobId);
+  fs.mkdirSync(jobOutDir, { recursive: true });
+
+  const targets = (job.items || []).filter((it) => (
+    it.reelUrl === reel.url
+    && it.status !== 'done'
+    && it.status !== 'rendering'
+    && (it.sourceVideoPath || reel.meta?.videoPath)
+  ));
+  if (targets.length === 0) return 0;
+
+  const saveAndBroadcast = () => {
+    const all = loadJobs();
+    const pos = all.findIndex((x) => x.id === jobId);
+    if (pos >= 0) { all[pos] = job; saveJobs(all); }
+    broadcast('job', job);
+  };
+
+  for (const item of targets) {
+    if (!item.sourceVideoPath && reel.meta?.videoPath) item.sourceVideoPath = reel.meta.videoPath;
+    if (!item.sourceVideoPath || !fs.existsSync(item.sourceVideoPath)) {
+      item.status = 'error';
+      item.error = 'Không tìm thấy file video nguồn đã tải.';
+      saveAndBroadcast();
+      continue;
+    }
+    const preset = presets.find((p) => p.id === item.presetId);
+    if (!preset) {
+      item.status = 'error';
+      item.error = 'Không tìm thấy Preset.';
+      saveAndBroadcast();
+      continue;
+    }
+
+    item.status = 'rendering';
+    item.progress = 1;
+    item.error = '';
+    saveAndBroadcast();
+
+    const baseName = `${safeFileName(item.reelId || reel.meta?.id || `reel_${reelIdx + 1}`)}_${safeFileName(preset.name)}`;
+    let outName = `${baseName}.mp4`;
+    let outPath = path.join(jobOutDir, outName);
+    let verIdx = 2;
+    while (fs.existsSync(outPath)) {
+      outName = `${baseName}_v${verIdx++}.mp4`;
+      outPath = path.join(jobOutDir, outName);
+    }
+
+    try {
+      let precomputedWords = null;
+      if (preset.subEnabled) {
+        pushLog(`🎙 Đang tạo phụ đề tự động bằng Whisper offline (${preset.subModel || 'small.en'})...`, 'info', jobId);
+        const tr = await transcribeVideo({
+          videoPath: item.sourceVideoPath,
+          language: preset.subLang || 'auto',
+          modelId: preset.subModel || 'small.en',
+          speed: preset.speed || 1,
+          onLog: (m) => pushLog(m, 'info', jobId),
+        });
+        precomputedWords = tr.words;
+      }
+      pushLog(`🎬 Đang render bù sau khi gắn link báo: ${outName}`, 'info', jobId);
+      let lastBc = 0;
+      const rRes = await renderWithPreset({
+        inputPath: item.sourceVideoPath,
+        outputPath: outPath,
+        preset,
+        precomputedWords,
+        onLog: (m) => pushLog(m, 'info', jobId),
+        onProgress: (pct) => {
+          item.progress = pct;
+          if (Date.now() - lastBc > 700 || pct === 100) {
+            lastBc = Date.now();
+            broadcast('job', job);
+          }
+        },
+      });
+      const finalStrip = await stripVideoMetadata(outPath).catch(() => ({ ok: false }));
+      if (finalStrip?.ok) {
+        pushLog(`🛡 Đã xóa sạch Metadata lần cuối (sau render): ${outName}`, 'info', jobId);
+      }
+      item.metaStrippedL1 = Boolean(item.metaStrippedL1 || reel.meta?.metadataStripped);
+      item.metaStrippedL2 = Boolean(rRes?.metadataCleaned || finalStrip?.ok);
+      item.metaStrippedFinal = Boolean(finalStrip?.ok);
+      item.status = 'done';
+      item.progress = 100;
+      item.outputPath = outPath;
+      item.finishedAt = new Date().toISOString();
+      pushLog(`✅ Hoàn tất render bù: ${outName}${item.metaStrippedL1 && item.metaStrippedL2 ? ' (🛡 Meta ×2)' : ''}`, 'success', jobId);
+    } catch (err) {
+      item.status = 'error';
+      item.error = err?.message || String(err);
+      pushLog(`❌ Lỗi render bù ${outName}: ${item.error}`, 'error', jobId);
+    }
+    saveAndBroadcast();
+  }
+
+  // Re-export Excel & CSV and update job status cleanly
+  const doneItems = (job.items || []).filter((it) => it.status === 'done');
+  if (doneItems.length > 0) {
+    try {
+      const xlsxPath = path.join(jobOutDir, `${jobId}.xlsx`);
+      const csvPath = path.join(jobOutDir, `${jobId}.csv`);
+      await exportExcel({ items: doneItems, outputPath: xlsxPath, fbPosterFormat: settings.fbPosterFormat });
+      exportCsv({ items: doneItems, outputPath: csvPath, fbPosterFormat: settings.fbPosterFormat });
+      job.xlsxPath = xlsxPath;
+      job.csvPath = csvPath;
+    } catch {}
+  }
+  const waitCnt = (job.items || []).filter((it) => it.status === 'waiting_article').length;
+  const errCnt = (job.items || []).filter((it) => it.status === 'error').length;
+  const pendCnt = (job.items || []).filter((it) => ['pending', 'queued_render', 'rendering'].includes(it.status)).length;
+  if (pendCnt === 0) {
+    job.status = waitCnt > 0 || errCnt > 0 ? 'partial' : (doneItems.length > 0 ? 'done' : 'error');
+    job.finishedAt = new Date().toISOString();
+  }
+  saveAndBroadcast();
+  return targets.length;
 }
 
 function readJsonBody(req) {
@@ -2820,6 +2998,7 @@ const server = http.createServer(async (req, res) => {
           scrapedJsonPath: snapReel.scraped?.jsonPath || '',
           portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
           siteId: cms.siteId || '',
+          targetDomain: cms.domain || '',
           cmsEmail: cms.email || '',
           cmsPassword: cms.password || '',
           maxChapters: maxCh,
@@ -2980,6 +3159,7 @@ const server = http.createServer(async (req, res) => {
               scrapedJsonPath: snapReel.scraped?.jsonPath || '',
               portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
               siteId: cms.siteId || '',
+          targetDomain: cms.domain || '',
               cmsEmail: cms.email || '',
               cmsPassword: cms.password || '',
               maxChapters: maxCh,
@@ -3075,7 +3255,11 @@ const server = http.createServer(async (req, res) => {
         }
         saveJobs(jobs);
         broadcast('job', job);
-        return sendJson(res, 200, { ok: true, scraped: reel.scraped });
+        const hasWaiting = (job.items || []).some((it) => it.reelUrl === reel.url && it.status === 'waiting_article');
+        if (hasWaiting && !activeJobs.has(jobId)) {
+          renderWaitingItemsForReel(jobId, idx).catch((e) => pushLog(`❌ Lỗi tự render sau cào bù: ${e?.message || e}`, 'error', jobId));
+        }
+        return sendJson(res, 200, { ok: true, scraped: reel.scraped, autoRendering: hasWaiting && !activeJobs.has(jobId) });
       } catch (err) {
         reel.scrapeStatus = 'needs_manual';
         reel.scrapeError = err?.message || String(err);
@@ -3083,6 +3267,47 @@ const server = http.createServer(async (req, res) => {
         broadcast('job', job);
         return sendJson(res, 400, { error: reel.scrapeError });
       }
+    }
+
+    const manualContMatch = p.match(/^\/api\/jobs\/([^/]+)\/reels\/(\d+)\/manual-continue$/);
+    if (req.method === 'POST' && manualContMatch) {
+      const jobId = decodeURIComponent(manualContMatch[1]);
+      const idx = Number(manualContMatch[2]);
+      const body = await readJsonBody(req);
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === jobId);
+      if (!job || !job.reels || !job.reels[idx]) return sendJson(res, 404, { error: 'Không tìm thấy dòng Reel.' });
+      const reel = job.reels[idx];
+      const chapUrl = unwrapRedirectUrl(String(body.chapUrl || body.sourceUrl || '').trim());
+      if (!/^https?:\/\//i.test(chapUrl)) {
+        return sendJson(res, 400, { error: 'Hãy dán link báo/truyện hợp lệ (bắt đầu bằng http:// hoặc https://).' });
+      }
+      reel.chap1Url = chapUrl;
+      if (!reel.sourceUrl) reel.sourceUrl = chapUrl;
+      reel.scrapeStatus = 'done';
+      reel.ttcStatus = 'done';
+      reel.manualArticle = true;
+      reel.scrapeError = '';
+      reel.ttcError = '';
+      let pendingCnt = 0;
+      for (const it of (job.items || [])) {
+        if (it.reelUrl === reel.url) {
+          it.chapUrl = chapUrl;
+          if (!it.sourceUrls || it.sourceUrls.length === 0) it.sourceUrls = [reel.sourceUrl];
+          if (it.status !== 'done') {
+            it.status = 'queued_render';
+            it.error = '';
+            pendingCnt++;
+          }
+        }
+      }
+      saveJobs(jobs);
+      broadcast('job', job);
+      pushLog(`✍️ Đã gắn link báo thủ công cho Reels #${idx + 1}: ${chapUrl} → bắt đầu render ${pendingCnt} video!`, 'success', `REEL#${idx + 1}`);
+      if (pendingCnt > 0) {
+        renderWaitingItemsForReel(jobId, idx).catch((e) => pushLog(`❌ Lỗi render sau gắn link thủ công: ${e?.message || e}`, 'error', jobId));
+      }
+      return sendJson(res, 200, { ok: true, chapUrl, rendering: pendingCnt });
     }
 
     if (req.method === 'GET' && p === '/api/scraped') {
@@ -3197,7 +3422,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, resumed: 'restart', unfinished, concurrency: job.concurrency });
     }
 
-    const cancelMatch = p.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+  const cancelMatch = p.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
     if (req.method === 'POST' && cancelMatch) {
       const id = decodeURIComponent(cancelMatch[1]);
       const ctrl = activeJobs.get(id);
@@ -3205,18 +3430,26 @@ const server = http.createServer(async (req, res) => {
         ctrl.cancelled = true;
         if (typeof ctrl.onCancel === 'function') ctrl.onCancel();
         for (const c of ctrl.children) killProc(c);
-        closeSharedTtcContext().catch(() => {});
-        pushLog(`Đang hủy job ${id}...`, 'warn', id);
+        ctrl.children.clear();
+        const droppedTtc = cancelPendingTtcTasks('Đã hủy job ngay lập tức.');
+        activeJobs.delete(id);
+        pushLog(`🛑 Đã HỦY NGAY job ${id} (đã ngắt toàn bộ tiến trình con${droppedTtc ? ` + hủy ${droppedTtc} bài đang chờ TTC` : ''}).`, 'warn', id);
       } else {
+        cancelPendingTtcTasks('Đã hủy job.');
         pushLog(`Đã gỡ trạng thái "Đang chạy" bị treo của job ${id} — bạn có thể bấm 🗑 để xóa.`, 'warn', id);
       }
       const jobs = loadJobs();
       const job = jobs.find((j) => j.id === id);
       if (job) {
         job.status = 'cancelled';
-        job.finishedAt = job.finishedAt || new Date().toISOString();
+        job.finishedAt = new Date().toISOString();
+        for (const r of (job.reels || [])) {
+          if (r.status === 'downloading') r.status = 'cancelled';
+          if (r.scrapeStatus === 'scraping') r.scrapeStatus = 'needs_manual';
+          if (r.ttcStatus === 'queued' || r.ttcStatus === 'publishing') r.ttcStatus = undefined;
+        }
         for (const it of (job.items || [])) {
-          if (it.status === 'pending' || it.status === 'queued_render' || it.status === 'rendering') {
+          if (['pending', 'queued_render', 'rendering', 'waiting_article'].includes(it.status)) {
             it.status = 'cancelled';
           }
         }

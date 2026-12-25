@@ -2,25 +2,41 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 
-export const DEFAULT_CAPTION_CTA = '📖 Don’t miss the next part of the story:Click the PINNED LINK to read the full story👇';
+export const DEFAULT_CAPTION_CTA = '';
 
-export function formatCaptionWithCta(caption, chapUrl = '') {
-  const cap = String(caption ?? '').replace(/\r\n/g, '\n').trim();
-  const link = String(chapUrl ?? '').trim();
-  const hasValidLink = /^https?:\/\//i.test(link);
-  if (!hasValidLink) return cap;
+const FB_STATS_UNIT = '(?:views?|reactions?|likes?|shares?|comments?|lượt xem|cảm xúc|lượt thích|lượt chia sẻ|bình luận)';
+const FB_STATS_PREFIX = `\\d[\\d.,]*\\s*[KMBN]?\\s*${FB_STATS_UNIT}(?:\\s*[·•|]\\s*\\d[\\d.,]*\\s*[KMBN]?\\s*${FB_STATS_UNIT})*`;
+const FB_STATS_LINE_RE = new RegExp(`^\\s*(?:${FB_STATS_PREFIX}(?:\\s*\\|\\s*[^|\\n]{1,140})?|[^|\\n]{1,80}\\s+(?:on Reels|trên Reels)|Facebook|Instagram|Watch)\\s*$`, 'i');
+const FB_STATS_SUFFIX_RE = new RegExp(`\\s*${FB_STATS_PREFIX}\\s*\\|\\s*[^|\\n]{1,140}?\\s*(?:on Reels|trên Reels)\\s*$`, 'i');
 
-  const ctaLineRe = /^\s*📖\s*Don[’']t\s+miss\s+the\s+next\s+part\s+of\s+the\s+story\s*:\s*Click\s+the\s+PINNED\s+LINK\s+to\s+read\s+the\s+full\s+story\s*👇[^\n]*/i;
-  if (ctaLineRe.test(cap)) {
-    const m = cap.match(ctaLineRe);
-    if (m && m[0].includes(link)) return cap;
-    const rest = cap.slice(m ? m[0].length : 0).trim();
-    const head = `${DEFAULT_CAPTION_CTA} ${link}`;
-    return rest ? `${head}\n${rest}` : head;
+export function formatCaptionWithCta(caption, _chapUrl = '') {
+  let s = String(caption ?? '').replace(/\r\n/g, '\n');
+  // 1. Remove any previously auto-prepended CTA + Chap link header (even if original caption continues on the same line!)
+  const ctaPrefixRe = /^\s*📖\s*Don[’']t\s+miss\s+the\s+next\s+part\s+of\s+the\s+story\s*:\s*Click\s+the\s+PINNED\s+LINK\s+to\s+read\s+the\s+full\s+story\s*👇(?:\s+(?:https?:\/\/|www\.)[^\s"'<>)]+)?[ \t]*\n?/i;
+  while (ctaPrefixRe.test(s)) {
+    s = s.replace(ctaPrefixRe, '');
   }
-
-  const head = `${DEFAULT_CAPTION_CTA} ${link}`;
-  return cap ? `${head}\n${cap}` : head;
+  // 2. Strip ALL URLs (http/https, www., and bare domain/path links like example.com/abc)
+  s = s.replace(/https?:\/\/[^\s"'<>)]+/gi, '');
+  s = s.replace(/\bwww\.[^\s"'<>)]+/gi, '');
+  s = s.replace(/\b(?:l\.facebook\.com|fb\.watch|bit\.ly|tinyurl\.com|t\.co)\/[^\s"'<>)]+/gi, '');
+  s = s.replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s"'<>)]+/gi, (m) => (
+    /\.(com|net|org|live|site|biz|info|io|vn|xyz|me|co|link|app|shop|online|blog|club|tv|top|pro|cc|ly|gg|us|uk)\//i.test(m) ? '' : m
+  ));
+  // 3. Remove Facebook yt-dlp fallback stats <title> lines (e.g. "284K views · 9.9K reactions | Page Name on Reels")
+  s = s
+    .split('\n')
+    .filter((line) => !FB_STATS_LINE_RE.test(line))
+    .map((line) => line.replace(FB_STATS_SUFFIX_RE, ''))
+    .join('\n');
+  // 4. Clean orphaned spaces/blank lines without adding any character when empty
+  s = s
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return s;
 }
 
 function csvEscape(v) {
@@ -47,7 +63,7 @@ export async function exportExcel({ items, outputPath, fbPosterFormat = true }) 
       item.id || '',
       item.page || '',
       item.outputPath || '',
-      formatCaptionWithCta(item.cleanCaption || item.rawCaption || '', item.chapUrl || ''),
+      formatCaptionWithCta(item.cleanCaption ?? item.rawCaption ?? ''),
       item.chapUrl || '',
       item.reelUrl || '',
       (item.sourceUrls || []).join('\n'),
@@ -89,7 +105,7 @@ export function exportCsv({ items, outputPath, fbPosterFormat = true }) {
       item.id || '',
       item.page || '',
       item.outputPath || '',
-      formatCaptionWithCta(item.cleanCaption || item.rawCaption || '', item.chapUrl || ''),
+      formatCaptionWithCta(item.cleanCaption ?? item.rawCaption ?? ''),
       item.chapUrl || '',
       item.reelUrl || '',
       (item.sourceUrls || []).join('\n'),

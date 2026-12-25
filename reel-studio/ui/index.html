@@ -4873,6 +4873,19 @@
                   <button type="button" class="btn-sm" data-plttc="${idx}" data-pljid="${esc(job.id)}" ${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? 'disabled' : ''} style="background:${r.ttcStatus === 'queued' ? '#6d28d9' : '#4f46e5'};border-color:#6366f1;color:#fff;padding:4px 8px;font-size:11px;opacity:${r.ttcStatus === 'publishing' || r.ttcStatus === 'queued' ? '0.8' : '1'};">${r.ttcStatus === 'queued' ? '⏳ Chờ lượt TTC...' : (r.ttcStatus === 'publishing' ? '⏳ Đang đăng TTC...' : '🚀 Đăng TTC &amp; lấy Chap 1')}</button>
                   ${r.ttcError ? `<div style="font-size:10.5px;color:#fca5a5;line-height:1.35;word-break:break-word;margin-top:2px;">${esc(r.ttcError.slice(0, 600))}</div>` : ''}
                 </div>
+                ${(() => {
+                  const waitCnt = matchingItems.filter((it) => it.status === 'waiting_article').length;
+                  const rndCnt = matchingItems.filter((it) => it.status === 'rendering').length;
+                  const showManual = r.status === 'downloaded' && (waitCnt > 0 || r.scrapeStatus !== 'done');
+                  if (!showManual) return '';
+                  return `<div style="margin-top:8px;padding:7px 8px;border-radius:8px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.45);">
+                    <div style="font-size:10.5px;font-weight:700;color:#fbbf24;margin-bottom:4px;">${waitCnt > 0 ? `⏸ Đang chờ link báo (${waitCnt} video chưa render)` : '✍️ Gắn link báo thủ công &amp; Render'}</div>
+                    <div style="display:flex;gap:5px;align-items:center;">
+                      <input type="text" class="pl-manual-chap" data-plm="${idx}" value="${esc(r.chap1Url || '')}" placeholder="Dán link báo/truyện thủ công (Link Chap 1)..." style="flex:1;font-size:11px;padding:5px 7px;" />
+                      <button type="button" class="btn-green btn-sm" data-plmcont="${idx}" data-pljid="${esc(job.id)}" ${rndCnt > 0 ? 'disabled' : ''} style="white-space:nowrap;padding:5px 9px;font-size:11px;font-weight:600;">${rndCnt > 0 ? '⏳ Đang render...' : '▶ Gắn link &amp; Tiếp tục'}</button>
+                    </div>
+                  </div>`;
+                })()}
               </div>
             </div>
             ${outsHtml}
@@ -5049,6 +5062,26 @@
           toast(err.message, true);
         } finally {
           cmtBtn.disabled = false; cmtBtn.textContent = '💬 Cmt';
+        }
+        return;
+      }
+      const mCont = e.target.closest('[data-plmcont]');
+      if (mCont) {
+        const idx = mCont.dataset.plmcont;
+        const jid = mCont.dataset.pljid;
+        const inp = $('activeJobCard').querySelector(`.pl-manual-chap[data-plm="${idx}"]`);
+        const chapUrl = inp ? inp.value.trim() : '';
+        if (!chapUrl) return toast('Hãy dán link báo/truyện đã cào thủ công vào ô bên cạnh trước!', true);
+        mCont.disabled = true; mCont.textContent = '⏳ Đang khởi chạy...';
+        try {
+          const res = await api(`/api/jobs/${encodeURIComponent(jid)}/reels/${idx}/manual-continue`, {
+            method: 'POST',
+            body: JSON.stringify({ chapUrl }),
+          });
+          toast(`✅ Đã gắn link báo thủ công — đang render ${res.rendering || 0} video (xóa sạch Metadata sau khi xong)!`);
+        } catch (err) {
+          toast(err.message, true);
+          mCont.disabled = false; mCont.textContent = '▶ Gắn link & Tiếp tục';
         }
         return;
       }
@@ -5305,7 +5338,7 @@
                       <button type="button" class="kc-mini-act" data-act="edit" data-kid="${esc(it.itemId)}" style="color:#a78bfa;">✎ Sửa</button>
                     </span>
                   </div>
-                  <div class="kc-cap-text">${esc(it.cleanCaption || it.rawCaption || '— Chưa có caption —')}</div>
+                  <div class="kc-cap-text">${esc(it.cleanCaption || '')}</div>
                 </div>
                 <div class="kc-box">
                   <div class="kc-box-head">
@@ -5450,7 +5483,7 @@
       } else if (act === 'clonepreset') {
         openClonePresetModal(it);
       } else if (act === 'copycap') {
-        await navigator.clipboard.writeText(it.cleanCaption || it.rawCaption || '');
+        await navigator.clipboard.writeText(it.cleanCaption || '');
         toast('Đã copy Caption!');
       } else if (act === 'copylink') {
         await navigator.clipboard.writeText(it.chapUrl || (it.sourceUrls && it.sourceUrls[0]) || '');

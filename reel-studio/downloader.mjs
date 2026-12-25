@@ -89,13 +89,32 @@ export function extractUrls(text) {
   return [...new Set(cleaned)];
 }
 
+const FB_STATS_UNIT = '(?:views?|reactions?|likes?|shares?|comments?|lượt xem|cảm xúc|lượt thích|lượt chia sẻ|bình luận)';
+const FB_STATS_PREFIX = `\\d[\\d.,]*\\s*[KMBN]?\\s*${FB_STATS_UNIT}(?:\\s*[·•|]\\s*\\d[\\d.,]*\\s*[KMBN]?\\s*${FB_STATS_UNIT})*`;
+const FB_STATS_LINE_RE = new RegExp(`^\\s*(?:${FB_STATS_PREFIX}(?:\\s*\\|\\s*[^|\\n]{1,140})?|[^|\\n]{1,80}\\s+(?:on Reels|trên Reels)|Facebook|Instagram|Watch)\\s*$`, 'i');
+const FB_STATS_SUFFIX_RE = new RegExp(`\\s*${FB_STATS_PREFIX}\\s*\\|\\s*[^|\\n]{1,140}?\\s*(?:on Reels|trên Reels)\\s*$`, 'i');
+
 export function cleanCaptionText(raw, stripUrls = true) {
   let s = String(raw || '').replace(/\r\n/g, '\n');
   if (stripUrls) {
     s = s.replace(/https?:\/\/[^\s"'<>)]+/gi, '');
-    // Clean orphaned empty lines left behind by removed URLs
-    s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+    s = s.replace(/\bwww\.[^\s"'<>)]+/gi, '');
+    s = s.replace(/\b(?:l\.facebook\.com|fb\.watch|bit\.ly|tinyurl\.com|t\.co)\/[^\s"'<>)]+/gi, '');
+    s = s.replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^\s"'<>)]+/gi, (m) => (
+      /\.(com|net|org|live|site|biz|info|io|vn|xyz|me|co|link|app|shop|online|blog|club|tv|top|pro|cc|ly|gg|us|uk)\//i.test(m) ? '' : m
+    ));
   }
+  // Remove Facebook yt-dlp fallback stats <title> lines (e.g. "284K views · 9.9K reactions | Page Name on Reels")
+  s = s
+    .split('\n')
+    .filter((line) => !FB_STATS_LINE_RE.test(line))
+    .map((line) => line.replace(FB_STATS_SUFFIX_RE, ''))
+    .join('\n');
+  s = s
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n');
   return s.trim();
 }
 
@@ -140,7 +159,7 @@ export function stripVideoMetadata(filePath, ffmpegBin = '') {
   });
 }
 
-export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }) {
+export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {}, onChild = () => {} }) {
   return new Promise((resolve, reject) => {
     const ytdlp = resolveBinary('yt-dlp');
     if (!ytdlp) {
@@ -164,6 +183,7 @@ export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }
 
     onLog(`Đang tải Reels: ${url}`);
     const child = spawn(ytdlp, args, { windowsHide: true });
+    try { onChild(child); } catch {}
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
@@ -185,8 +205,10 @@ export function downloadReel({ url, outDir, cookiesPath = '', onLog = () => {} }
         try { info = JSON.parse(fs.readFileSync(infoPath, 'utf8')); } catch { info = {}; }
       }
 
-      const rawCaption = String(info.description || info.title || '').trim();
-      const sourceUrls = extractUrls(rawCaption);
+      const rawDesc = String(info.description || '').trim();
+      const rawTitle = String(info.title || '').trim();
+      const rawCaption = rawDesc || (cleanCaptionText(rawTitle, true) ? rawTitle : '');
+      const sourceUrls = extractUrls(rawDesc || rawTitle);
       const cleanCaption = cleanCaptionText(rawCaption, true);
 
       // Immediately strip all container & stream metadata from the downloaded source video (lossless -c copy)
