@@ -240,7 +240,9 @@ export async function renderWithPreset({
     }
   }
 
-  const zoomPct = Math.max(100, Math.min(200, Number(preset.zoomPercent ?? 100)));
+  const zoomPct = Math.max(30, Math.min(300, Number(preset.zoomPercent ?? 100)));
+  const videoXPct = Math.max(-100, Math.min(200, Number(preset.videoXPercent ?? 50)));
+  const videoYPct = Math.max(-100, Math.min(200, Number(preset.videoYPercent ?? 50)));
   const speed = Math.max(0.5, Math.min(2.5, Number(preset.speed ?? 1)));
   const brightness = Number(preset.brightness ?? 0); // -1..1 (typical -0.15..0.15)
   const contrast = Number(preset.contrast ?? 1);     // 0.5..2
@@ -393,6 +395,12 @@ export async function renderWithPreset({
   // Map image layers (bottom-to-top) to FFmpeg input indices
   const imgInputIdxMap = new Map();
   const drawOrder = [...layers].reverse(); // bottom first, top (index 0) last!
+  const rawMainLayerIdx = (preset.videoLayerIndex !== undefined && preset.videoLayerIndex !== null && preset.videoLayerIndex !== '')
+    ? Number(preset.videoLayerIndex)
+    : layers.length;
+  const videoLayerIndex = Math.max(0, Math.min(layers.length, Math.round(Number.isFinite(rawMainLayerIdx) ? rawMainLayerIdx : layers.length)));
+  const mainInsertBefore = layers.length - videoLayerIndex;
+  const mainHasLayersBelow = mainInsertBefore > 0;
   for (let di = 0; di < drawOrder.length; di++) {
     const l = drawOrder[di];
     if (!l || l.type !== 'image') continue;
@@ -421,7 +429,13 @@ export async function renderWithPreset({
   }
   const scaleFlags = useCas ? ':flags=lanczos' : '';
   const z = zoomPct / 100;
-  if (z > 1.001) {
+  const customMainLayout = zoomPct < 99.9 || Math.abs(videoXPct - 50) > 0.1 || Math.abs(videoYPct - 50) > 0.1;
+  const mainW = customMainLayout ? even(outW * z) : outW;
+  const mainH = customMainLayout ? even(outH * z) : outH;
+  if (customMainLayout) {
+    vChain.push(`scale=${mainW}:${mainH}:force_original_aspect_ratio=increase${scaleFlags}`);
+    vChain.push(`crop=${mainW}:${mainH}`);
+  } else if (z > 1.001) {
     vChain.push(`scale=${even(outW * z)}:${even(outH * z)}:force_original_aspect_ratio=increase${scaleFlags}`);
     vChain.push(`crop=${outW}:${outH}`);
   } else {
@@ -463,7 +477,7 @@ export async function renderWithPreset({
     const zExpr = kenBurns === 'zoom_in'
       ? `min(1.12,1+0.12*on/${totalFrames})`
       : `max(1.0,1.12-0.12*on/${totalFrames})`;
-    vChain.push(`zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${outW}x${outH}:fps=${targetFps}`);
+    vChain.push(`zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${mainW}x${mainH}:fps=${targetFps}`);
   }
 
   // Video Fade In / Fade Out
@@ -476,22 +490,51 @@ export async function renderWithPreset({
   }
 
   vChain.push('format=yuv420p');
-  filterParts.push(`[0:v]${vChain.join(',')}[vpre]`);
-
+  const baseDur = (mainClipEstDur + 0.5).toFixed(3);
+  const vxExpr = `(${(videoXPct / 100).toFixed(4)}*W-w/2)`;
+  const vyExpr = `(${(videoYPct / 100).toFixed(4)}*H-h/2)`;
+  let mainVLabel = 'vmain_pos';
   let curV = 'vpre';
 
-  // 3b. 3D LUT color grading (.cube) with optional intensity blending
-  if (hasLut) {
-    const escapedLut = escapeFfmpegFilterPath(lutPath);
-    if (lutStrength >= 99.5) {
-      filterParts.push(`[${curV}]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear,format=yuv420p[vlut]`);
-    } else {
-      const k = (lutStrength / 100).toFixed(2);
-      filterParts.push(`[${curV}]format=gbrp,split=2[vlut_orig][vlut_in]`);
-      filterParts.push(`[vlut_in]lut3d=file='${escapedLut}':interp=trilinear[vlut_fx]`);
-      filterParts.push(`[vlut_fx][vlut_orig]blend=all_mode=normal:all_opacity=${k},format=yuv420p[vlut]`);
+  if (mainHasLayersBelow) {
+    // Video chính sits ABOVE some overlay layers -> grade Video chính first, then composite at exact z-order!
+    filterParts.push(`[0:v]${vChain.join(',')}[vmain_pos]`);
+    if (hasLut) {
+      const escapedLut = escapeFfmpegFilterPath(lutPath);
+      if (lutStrength >= 99.5) {
+        filterParts.push(`[vmain_pos]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear,format=yuv420p[vlut]`);
+      } else {
+        const k = (lutStrength / 100).toFixed(2);
+        filterParts.push(`[vmain_pos]format=gbrp,split=2[vlut_orig][vlut_in]`);
+        filterParts.push(`[vlut_in]lut3d=file='${escapedLut}':interp=trilinear[vlut_fx]`);
+        filterParts.push(`[vlut_fx][vlut_orig]blend=all_mode=normal:all_opacity=${k},format=yuv420p[vlut]`);
+      }
+      mainVLabel = 'vlut';
     }
-    curV = 'vlut';
+    filterParts.push(`color=c=black:s=${outW}x${outH}:r=${targetFps}:d=${baseDur},setsar=1,format=yuv420p[vcanvas]`);
+    curV = 'vcanvas';
+  } else {
+    if (customMainLayout) {
+      filterParts.push(`[0:v]${vChain.join(',')}[vmain_pos]`);
+      filterParts.push(`color=c=black:s=${outW}x${outH}:r=${targetFps}:d=${baseDur},setsar=1,format=yuv420p[vcanvas]`);
+      filterParts.push(`[vcanvas][vmain_pos]overlay=${vxExpr}:${vyExpr}:shortest=1,format=yuv420p[vpre]`);
+    } else {
+      filterParts.push(`[0:v]${vChain.join(',')}[vpre]`);
+    }
+
+    // 3b. 3D LUT color grading (.cube) with optional intensity blending
+    if (hasLut) {
+      const escapedLut = escapeFfmpegFilterPath(lutPath);
+      if (lutStrength >= 99.5) {
+        filterParts.push(`[${curV}]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear,format=yuv420p[vlut]`);
+      } else {
+        const k = (lutStrength / 100).toFixed(2);
+        filterParts.push(`[${curV}]format=gbrp,split=2[vlut_orig][vlut_in]`);
+        filterParts.push(`[vlut_in]lut3d=file='${escapedLut}':interp=trilinear[vlut_fx]`);
+        filterParts.push(`[vlut_fx][vlut_orig]blend=all_mode=normal:all_opacity=${k},format=yuv420p[vlut]`);
+      }
+      curV = 'vlut';
+    }
   }
 
   // 4 & 5. Multi-layer overlays (rendered bottom-to-top so index 0 is on top!)
@@ -506,21 +549,30 @@ export async function renderWithPreset({
     return '';
   };
 
+  let mainComposited = !mainHasLayersBelow;
   for (let di = 0; di < drawOrder.length; di++) {
+    if (!mainComposited && di === mainInsertBefore) {
+      filterParts.push(`[${curV}][${mainVLabel}]overlay=${vxExpr}:${vyExpr}:shortest=1,format=yuv420p[vmain_comp]`);
+      curV = 'vmain_comp';
+      mainComposited = true;
+    }
     const l = drawOrder[di];
     if (!l) continue;
 
     if (l.type === 'image') {
       const ovIdx = imgInputIdxMap.get(di);
       if (ovIdx === undefined) continue;
-      const ovWPct = Math.max(5, Math.min(100, Number(l.widthPct ?? 100)));
-      const ovHPct = Math.max(0, Math.min(100, Number(l.heightPct ?? 0)));
+      const ovWPct = Math.max(5, Math.min(300, Number(l.widthPct ?? 100)));
+      const ovHPct = Math.max(0, Math.min(300, Number(l.heightPct ?? 0)));
       const ovFit = String(l.fit || 'cover');
       const ovOp = Math.max(0, Math.min(100, Number(l.opacity ?? 100)));
       const ovBlur = Math.max(0, Math.min(50, Number(l.blur ?? 0)));
       const ovRad = Math.max(0, Math.min(150, Number(l.radius ?? 0)));
-      const ovXPct = Math.max(0, Math.min(100, Number(l.xPct ?? 50)));
-      const ovYPct = Math.max(0, Math.min(100, Number(l.yPct ?? 100)));
+      const useFreePos = Boolean(l.freePos) || (l.leftPct !== undefined && l.leftPct !== null && l.leftPct !== '');
+      const ovXPct = Math.max(-200, Math.min(300, Number(l.xPct ?? 50)));
+      const ovYPct = Math.max(-200, Math.min(300, Number(l.yPct ?? 100)));
+      const ovLeftPct = Math.max(-250, Math.min(350, Number(l.leftPct ?? 0)));
+      const ovTopPct = Math.max(-250, Math.min(350, Number(l.topPct ?? 0)));
 
       const ovW = even((outW * ovWPct) / 100);
       const ovH = ovHPct > 0 ? even((outH * ovHPct) / 100) : 0;
@@ -534,6 +586,8 @@ export async function renderWithPreset({
       } else {
         ovChain.push(`scale=${ovW}:${ovH}:force_original_aspect_ratio=decrease`);
       }
+      if (l.flipH) ovChain.push('hflip');
+      if (l.flipV) ovChain.push('vflip');
       ovChain.push('format=rgba');
       if (ovBlur > 0.1) ovChain.push(`gblur=sigma=${(ovBlur * 1.2).toFixed(1)}:planes=7`);
       if (ovRad > 0) {
@@ -542,8 +596,12 @@ export async function renderWithPreset({
       }
       if (ovOp < 99.5) ovChain.push(`colorchannelmixer=aa=${(ovOp / 100).toFixed(3)}`);
 
-      const xExpr = `(W-w)*${(ovXPct / 100).toFixed(3)}`;
-      const yExpr = `(H-h)*${(ovYPct / 100).toFixed(3)}`;
+      const xExpr = useFreePos
+        ? `W*${(ovLeftPct / 100).toFixed(4)}`
+        : `(W-w)*${(ovXPct / 100).toFixed(3)}`;
+      const yExpr = useFreePos
+        ? `H*${(ovTopPct / 100).toFixed(4)}`
+        : `(H-h)*${(ovYPct / 100).toFixed(3)}`;
       const cond = buildEnableCond(l.start, l.end);
       const enableExpr = cond ? `:enable='${cond}'` : '';
       const ovLabel = `ovimg_${di}`;
@@ -641,6 +699,10 @@ export async function renderWithPreset({
         curV = outLabel;
       }
     }
+  }
+  if (!mainComposited) {
+    filterParts.push(`[${curV}][${mainVLabel}]overlay=${vxExpr}:${vyExpr}:shortest=1,format=yuv420p[vmain_comp]`);
+    curV = 'vmain_comp';
   }
 
   // 5b. Auto-synced Whisper ASS subtitles (burned onto main video before Outro concat!)

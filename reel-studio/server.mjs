@@ -26,6 +26,7 @@ import {
   importPagesFromSheet,
   importPagesFromVia,
   writeQueueCsv,
+  writeCheckPagesCsv,
   spawnPosterWorker,
   stopPosterWorker,
   stopAllPosterWorkers,
@@ -504,11 +505,18 @@ function sanitizeLayers(rawLayers) {
         name: String(l.name || 'Ảnh phủ').trim().slice(0, 40) || 'Ảnh phủ',
         sourceType: l.sourceType === 'video_frame' ? 'video_frame' : 'image',
         path: String(l.path || '').trim(),
-        widthPct: Math.max(5, Math.min(100, Number(l.widthPct ?? 100))),
-        heightPct: Math.max(0, Math.min(100, Number(l.heightPct ?? 0))),
-        xPct: Math.max(0, Math.min(100, Number(l.xPct ?? 50))),
-        yPct: Math.max(0, Math.min(100, Number(l.yPct ?? 100))),
+        widthPct: Math.max(5, Math.min(300, Number(l.widthPct ?? 100))),
+        heightPct: Math.max(0, Math.min(300, Number(l.heightPct ?? 0))),
+        xPct: Math.max(-200, Math.min(300, Number(l.xPct ?? 50))),
+        yPct: Math.max(-200, Math.min(300, Number(l.yPct ?? 100))),
+        ...(l.freePos ? {
+          freePos: true,
+          leftPct: Math.max(-250, Math.min(350, Number(l.leftPct ?? 0))),
+          topPct: Math.max(-250, Math.min(350, Number(l.topPct ?? 0))),
+        } : {}),
         fit: ['cover', 'contain', 'stretch'].includes(l.fit) ? l.fit : 'cover',
+        flipH: Boolean(l.flipH),
+        flipV: Boolean(l.flipV),
         opacity: Math.max(0, Math.min(100, Number(l.opacity ?? 100))),
         blur: Math.max(0, Math.min(50, Number(l.blur ?? 0))),
         radius: Math.max(0, Math.min(150, Number(l.radius ?? 0))),
@@ -1942,7 +1950,12 @@ const server = http.createServer(async (req, res) => {
       const preset = {
         id,
         name: String(body.name || 'Preset mới').trim(),
-        zoomPercent: Math.max(100, Math.min(200, Number(body.zoomPercent ?? 110))),
+        zoomPercent: Math.max(30, Math.min(300, Number(body.zoomPercent ?? 110))),
+        videoXPercent: Math.max(-100, Math.min(200, Number(body.videoXPercent ?? 50))),
+        videoYPercent: Math.max(-100, Math.min(200, Number(body.videoYPercent ?? 50))),
+        ...(body.videoLayerIndex !== undefined && body.videoLayerIndex !== null && body.videoLayerIndex !== ''
+          ? { videoLayerIndex: Math.max(0, Math.min(20, Math.round(Number(body.videoLayerIndex)))) }
+          : {}),
         speed: Math.max(0.5, Math.min(2.5, Number(body.speed ?? 1.1))),
         flipH: Boolean(body.flipH),
         kenBurns: ['none', 'zoom_in', 'zoom_out'].includes(body.kenBurns) ? body.kenBurns : 'none',
@@ -2445,10 +2458,10 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { ok: true });
         }
         if (action === 'reset-state') {
-          const removed = resetPosterSheetState(name);
-          pushFbLog(name, removed ? 'Đã xóa tiến độ Sheet cũ — lần chạy tới sẽ bắt đầu từ dòng bắt đầu.' : 'Chưa có file tiến độ Sheet cũ.', 'warn');
+          const removedCount = resetPosterSheetState(name);
+          pushFbLog(name, removedCount > 0 ? `↺ Đã reset sạch tiến độ chạy (${removedCount} file trạng thái Sheet/Batch) về 0 — vẫn giữ nguyên cặp video & lịch sử đăng!` : 'Chưa có file tiến độ cũ nào để xóa.', 'warn');
           broadcastFbStatus();
-          return sendJson(res, 200, { ok: true, removed });
+          return sendJson(res, 200, { ok: true, removed: removedCount > 0, removedCount });
         }
         if (action === 'wipe-data') {
           const resWipe = wipePosterAccountData(name);
@@ -2472,11 +2485,21 @@ const server = http.createServer(async (req, res) => {
           pushFbLog(name, `🌐 Đã mở Chrome thường (không Playwright/automation) cho profile "${name}" — dùng Meofb bình thường, nhớ đóng cửa sổ trước khi chạy đăng bài tự động.${rOpen.hasAuthProxy ? ' (Nếu Proxy hỏi mật khẩu, hãy tự đăng nhập.)' : ''}`, 'info');
           return sendJson(res, 200, rOpen);
         }
-        if (['check-pages', 'run-sheet', 'test-sheet', 'dry-run', 'retry-skipped'].includes(action)) {
-          if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
-            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet (bấm ✏️ Sửa để dán link).` });
+        if (action === 'check-pages') {
+          const savedPages = getSavedPagesForAccount(name).filter((pg) => pg.pageUrl);
+          if (savedPages.length > 0) {
+            const chkCsv = writeCheckPagesCsv(name, savedPages);
+            pushFbLog(name, `🔎 Check ${savedPages.length} Page trực tiếp từ mục "A. PAGE ĐÍCH CỦA ${name}" (không cần Google Sheet)...`, 'info');
+            spawnPosterWorker({
+              name,
+              extraArgs: ['--check-pages', '--sheet', chkCsv],
+              mode: `Check ${savedPages.length} Page (mục A)`,
+              onLog: pushFbLog,
+              onStatus: broadcastFbStatus,
+            });
+            return sendJson(res, 200, { ok: true, source: 'saved_pages', count: savedPages.length });
           }
-          if (action === 'check-pages') {
+          if (acc.sheet && !/^DAN_LINK/i.test(acc.sheet)) {
             spawnPosterWorker({
               name,
               extraArgs: ['--check-pages'],
@@ -2484,7 +2507,15 @@ const server = http.createServer(async (req, res) => {
               onLog: pushFbLog,
               onStatus: broadcastFbStatus,
             });
-          } else if (action === 'run-sheet') {
+            return sendJson(res, 200, { ok: true, source: 'sheet' });
+          }
+          return sendJson(res, 400, { error: `Nick "${name}" chưa có Page nào trong mục "A. PAGE ĐÍCH" (bấm "👤 Nạp Page từ VIA" / "Nạp Page từ Sheet" / "📋 Dán list Page" trước)!` });
+        }
+        if (['run-sheet', 'test-sheet', 'dry-run', 'retry-skipped'].includes(action)) {
+          if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
+            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet (bấm ✏️ Sửa để dán link).` });
+          }
+          if (action === 'run-sheet') {
             spawnPosterWorker({
               name,
               extraArgs: ['--continue-on-error'],

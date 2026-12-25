@@ -1,6 +1,6 @@
 {
-    "version":  "1.8.0",
-    "note":  "Xoa sach Metadata lan 2 o ca container + stream + encoder (+bitexact) khi xuat video, ghi log ro rang va hien thi huy hieu co dinh 'Meta L1' / 'Meta x2' tren Auto Pipeline & Ket qua.",
+    "version":  "1.8.5",
+    "note":  "Them 2 nut 'Lat ngang' (⇄) va 'Lat doc' (⇅) cho tung lop anh phu (anh tinh & Frame Video), xem truoc truc tiep tren Canvas va khop 1:1 voi FFmpeg hflip/vflip.",
     "files":  [
                   "server.mjs",
                   "downloader.mjs",

@@ -297,29 +297,102 @@
       background: #090b10;
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 16px 12px;
-      min-height: 540px;
+      padding: 46px 64px;
+      min-height: 604px;
       align-items: center;
+      overflow: hidden;
     }
     .canvas-stage {
       position: relative;
       width: 288px;
       height: 512px;
       border-radius: 14px;
-      overflow: hidden;
-      background: linear-gradient(160deg, #1e293b 0%, #334155 45%, #0f172a 100%);
+      overflow: visible;
+      background: #000;
       box-shadow: 0 18px 45px rgba(0, 0, 0, .55), 0 0 0 2px #334155;
       user-select: none;
       touch-action: none;
     }
-    .canvas-bg {
+    .canvas-stage-bg {
       position: absolute;
       inset: 0;
+      border-radius: 14px;
+      background: #000;
+      z-index: 0;
+      pointer-events: none;
+    }
+    .canvas-clip {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      border-radius: 14px;
+      background: transparent;
+      pointer-events: none;
+    }
+    .canvas-bg {
+      position: absolute;
+      left: 0;
+      top: 0;
       width: 100%;
       height: 100%;
       object-fit: cover;
       transform-origin: center center;
+      pointer-events: auto;
+      cursor: move;
+    }
+    .canvas-frame-guide {
+      position: absolute;
+      inset: 0;
+      border: 2px dashed rgba(148, 163, 184, .55);
+      border-radius: 14px;
       pointer-events: none;
+      z-index: 50;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .45);
+    }
+    .canvas-main-box {
+      position: absolute;
+      border: 2px solid #22d3ee;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(34, 211, 238, .35);
+      pointer-events: none;
+      display: none;
+      z-index: 45;
+    }
+    .canvas-main-box.active { display: block; }
+    .canvas-main-box .mhandle {
+      position: absolute;
+      width: 12px;
+      height: 12px;
+      background: #22d3ee;
+      border: 1.5px solid #000;
+      border-radius: 3px;
+      pointer-events: auto;
+    }
+    .canvas-main-box .mhandle.nw { left: -6px; top: -6px; cursor: nwse-resize; }
+    .canvas-main-box .mhandle.ne { right: -6px; top: -6px; cursor: nesw-resize; }
+    .canvas-main-box .mhandle.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+    .canvas-main-box .mhandle.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+    .canvas-main-box .ov-tag {
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      background: rgba(8, 47, 73, .88);
+      color: #67e8f9;
+      font-size: 9.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+    .canvas-bg {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: center center;
+      pointer-events: auto;
+      cursor: move;
     }
     .canvas-ov {
       position: absolute;
@@ -692,8 +765,10 @@
     .layer-main-row {
       display: flex; align-items: center; justify-content: space-between;
       background: #11161d; border: 1px solid #1e3a4c; border-radius: 9px;
-      padding: 7px 9px; font-size: 12px; color: #94a3b8;
+      padding: 7px 9px; font-size: 12px; color: #94a3b8; cursor: pointer;
     }
+    .layer-main-row:hover { border-color: #22d3ee; color: #e2e8f0; }
+    .layer-main-row.selected { background: rgba(34, 211, 238, .12); border-color: #22d3ee; color: #67e8f9; }
     .layer-main-row b { color: #22d3ee; font-weight: 600; font-size: 11.5px; }
     .src-pills { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 9px; }
     .src-pill { justify-content: center; font-size: 12px; padding: 6px 6px; border-radius: 8px; background: #151923; border: 1px solid var(--border); color: var(--muted); }
@@ -1146,37 +1221,50 @@
 
               <div class="canvas-stage-wrap">
                 <div class="canvas-stage" id="canvasStage">
-                  <!-- Default studio portrait SVG background -->
-                  <svg class="canvas-bg" id="canvasDefaultBg" viewBox="0 0 288 512" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
-                    <defs>
-                      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#93c5fd" />
-                        <stop offset="45%" stop-color="#e0f2fe" />
-                        <stop offset="100%" stop-color="#334155" />
-                      </linearGradient>
-                    </defs>
-                    <rect width="288" height="512" fill="url(#sky)" />
-                    <rect x="0" y="210" width="288" height="302" fill="#475569" opacity="0.35" />
-                    <rect x="18" y="120" width="52" height="190" rx="4" fill="#1e293b" opacity="0.28" />
-                    <rect x="218" y="140" width="56" height="180" rx="4" fill="#1e293b" opacity="0.28" />
-                    <!-- Stylized person silhouette for realistic framing preview -->
-                    <circle cx="144" cy="188" r="38" fill="#f1c7a6" />
-                    <path d="M104 185 C106 142, 182 142, 184 185 C175 162, 113 162, 104 185 Z" fill="#334155" />
-                    <path d="M76 512 L88 278 Q144 246 200 278 L212 512 Z" fill="#1e3a5f" />
-                    <path d="M126 266 L144 335 L162 266 Z" fill="#f8fafc" />
-                  </svg>
-                  <video class="canvas-bg" id="canvasSampleVid" muted loop playsinline autoplay style="display:none;"></video>
-                  <!-- Subtle LUT tint overlay for instant visual feedback -->
-                  <div id="canvasLutTint" style="position:absolute;inset:0;pointer-events:none;mix-blend-mode:soft-light;opacity:0;"></div>
-                  <!-- Dynamic Multi-Layer Container (images & text layers in exact z-order) -->
-                  <div id="canvasLayersRoot" style="position:absolute;inset:0;"></div>
+                  <div class="canvas-stage-bg"></div>
+                  <div class="canvas-clip" id="canvasClip">
+                    <!-- Default studio portrait SVG background -->
+                    <svg class="canvas-bg" id="canvasDefaultBg" viewBox="0 0 288 512" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+                      <defs>
+                        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stop-color="#93c5fd" />
+                          <stop offset="45%" stop-color="#e0f2fe" />
+                          <stop offset="100%" stop-color="#334155" />
+                        </linearGradient>
+                      </defs>
+                      <rect width="288" height="512" fill="url(#sky)" />
+                      <rect x="0" y="210" width="288" height="302" fill="#475569" opacity="0.35" />
+                      <rect x="18" y="120" width="52" height="190" rx="4" fill="#1e293b" opacity="0.28" />
+                      <rect x="218" y="140" width="56" height="180" rx="4" fill="#1e293b" opacity="0.28" />
+                      <!-- Stylized person silhouette for realistic framing preview -->
+                      <circle cx="144" cy="188" r="38" fill="#f1c7a6" />
+                      <path d="M104 185 C106 142, 182 142, 184 185 C175 162, 113 162, 104 185 Z" fill="#334155" />
+                      <path d="M76 512 L88 278 Q144 246 200 278 L212 512 Z" fill="#1e3a5f" />
+                      <path d="M126 266 L144 335 L162 266 Z" fill="#f8fafc" />
+                    </svg>
+                    <video class="canvas-bg" id="canvasSampleVid" muted loop playsinline autoplay style="display:none;"></video>
+                    <!-- Subtle LUT tint overlay for instant visual feedback -->
+                    <div id="canvasLutTint" style="position:absolute;inset:0;pointer-events:none;mix-blend-mode:soft-light;opacity:0;"></div>
+                  </div>
+                  <!-- Dynamic Multi-Layer Container (allows images to overflow outside 9:16 frame!) -->
+                  <div id="canvasLayersRoot" style="position:absolute;inset:0;pointer-events:none;"></div>
+                  <!-- Main Video selection & resize box (cyan) -->
+                  <div class="canvas-main-box" id="canvasMainBox">
+                    <span class="ov-tag" id="canvasMainTag">Video chính · 110%</span>
+                    <div class="mhandle nw" data-mresize="nw"></div>
+                    <div class="mhandle ne" data-mresize="ne"></div>
+                    <div class="mhandle sw" data-mresize="sw"></div>
+                    <div class="mhandle se" data-mresize="se"></div>
+                  </div>
+                  <!-- Crisp 9:16 frame guide border showing exact exported crop area -->
+                  <div class="canvas-frame-guide"></div>
                   <!-- Live Auto-Subtitle Preview -->
-                  <div class="canvas-sub" id="canvasSub" style="z-index:40;" title="Kéo tự do trái/phải/lên/xuống để chỉnh vị trí phụ đề"></div>
+                  <div class="canvas-sub" id="canvasSub" style="z-index:48;" title="Kéo tự do trái/phải/lên/xuống để chỉnh vị trí phụ đề"></div>
                 </div>
                 <video class="canvas-video-out" id="canvasRenderedVid" controls loop></video>
               </div>
               <div style="font-size:12px;color:var(--muted);text-align:center;" id="canvasHint">
-                Nhấn vào <b>Ảnh</b> trên Canvas rồi kéo để đổi vị trí; kéo <b>góc/cạnh vàng</b> để chỉnh to/nhỏ — bấm <b>▶ Render thử 5s</b> để xem video FFmpeg thật.
+                Nhấn <b>Video chính</b> (hoặc nền trống) để kéo vị trí &amp; kéo <b>4 góc xanh</b> phóng to/thu nhỏ; kéo <b>Ảnh</b> tự do mọi nơi (kể cả tràn ra ngoài khung viền 9:16)!
               </div>
           </div>
 
@@ -1208,9 +1296,28 @@
                   <span>Trên cùng đè dưới</span>
                 </div>
                 <div id="layersList"></div>
-                <div class="layer-main-row">
-                  <span>🎞 Video chính (Kéo thả &amp; Zoom)</span>
-                  <b id="layerMainZoom">110%</b>
+              </div>
+
+              <!-- Selected Main Video quick card -->
+              <div class="layer-ed-card" id="layerEditorMainCard" style="display:none;">
+                <div style="font-size:11.5px;font-weight:700;color:#22d3ee;margin-bottom:8px;">🎞 VỊ TRÍ &amp; KÍCH THƯỚC VIDEO CHÍNH</div>
+                <div class="field" style="margin-bottom:8px;">
+                  <label class="lbl">Kích thước / Zoom <span class="range-val" id="vMainZoomMirror">110%</span></label>
+                  <input type="range" id="pMainZoomMirror" min="30" max="300" step="1" value="110" />
+                </div>
+                <div class="field-row">
+                  <div class="field" style="margin-bottom:8px;">
+                    <label class="lbl">Ngang X <span class="range-val" id="vMainXMirror">50%</span></label>
+                    <input type="range" id="pMainXMirror" min="-100" max="200" step="1" value="50" />
+                  </div>
+                  <div class="field" style="margin-bottom:8px;">
+                    <label class="lbl">Dọc Y <span class="range-val" id="vMainYMirror">50%</span></label>
+                    <input type="range" id="pMainYMirror" min="-100" max="200" step="1" value="50" />
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
+                  <button type="button" class="btn-sm" id="btnMainReset" style="justify-content:center;">↺ Căn giữa &amp; 100%</button>
+                  <button type="button" class="btn-sm" id="btnMainCenterOnly" style="justify-content:center;">⌖ Căn giữa (giữ cỡ)</button>
                 </div>
               </div>
 
@@ -1250,6 +1357,8 @@
                   <button type="button" class="btn-sm" id="btnOvTop" style="justify-content:center;">Sát mép Trên</button>
                   <button type="button" class="btn-sm" id="btnOvBottom" style="justify-content:center;">Sát mép Dưới</button>
                   <button type="button" class="btn-sm" id="btnOvCenter" style="justify-content:center;">Chính giữa</button>
+                  <button type="button" class="btn-sm" id="btnOvFlipH" style="justify-content:center;">⇄ Lật ngang</button>
+                  <button type="button" class="btn-sm" id="btnOvFlipV" style="justify-content:center;">⇅ Lật dọc</button>
                 </div>
                 <div class="field" style="margin-bottom:8px;">
                   <label class="lbl">Chế độ cắt ảnh vào khung</label>
@@ -1262,21 +1371,21 @@
                 <div class="field-row">
                   <div class="field" style="margin-bottom:6px;">
                     <label class="lbl">Rộng <span class="range-val" id="vOvW">100%</span></label>
-                    <input type="range" id="pOvW" min="5" max="100" step="1" value="100" />
+                    <input type="range" id="pOvW" min="5" max="300" step="1" value="100" />
                   </div>
                   <div class="field" style="margin-bottom:6px;">
                     <label class="lbl">Cao <span class="range-val" id="vOvH">Tự động</span></label>
-                    <input type="range" id="pOvH" min="0" max="100" step="1" value="0" />
+                    <input type="range" id="pOvH" min="0" max="300" step="1" value="0" />
                   </div>
                 </div>
                 <div class="field-row">
                   <div class="field" style="margin-bottom:6px;">
                     <label class="lbl">Ngang X <span class="range-val" id="vOvX">50%</span></label>
-                    <input type="range" id="pOvX" min="0" max="100" step="1" value="50" />
+                    <input type="range" id="pOvX" min="-100" max="200" step="1" value="50" />
                   </div>
                   <div class="field" style="margin-bottom:6px;">
                     <label class="lbl">Dọc Y <span class="range-val" id="vOvY">100%</span></label>
-                    <input type="range" id="pOvY" min="0" max="100" step="1" value="100" />
+                    <input type="range" id="pOvY" min="-100" max="200" step="1" value="100" />
                   </div>
                 </div>
                 <div class="field-row">
@@ -1369,8 +1478,21 @@
             <!-- Inspector: Frame & Speed & Outro Library -->
             <div class="insp-panel" id="insp-frame">
               <div class="field">
-                <label class="lbl">Zoom (%) <span class="range-val" id="vZoom">110%</span></label>
-                <input type="range" id="pZoom" min="100" max="150" step="1" value="110" />
+                <label class="lbl">Kích thước / Zoom (%) <span class="range-val" id="vZoom">110%</span></label>
+                <input type="range" id="pZoom" min="30" max="300" step="1" value="110" />
+              </div>
+              <div class="field-row">
+                <div class="field" style="margin-bottom:8px;">
+                  <label class="lbl">Vị trí ngang X <span class="range-val" id="vVideoX">50%</span></label>
+                  <input type="range" id="pVideoX" min="-100" max="200" step="1" value="50" />
+                </div>
+                <div class="field" style="margin-bottom:8px;">
+                  <label class="lbl">Vị trí dọc Y <span class="range-val" id="vVideoY">50%</span></label>
+                  <input type="range" id="pVideoY" min="-100" max="200" step="1" value="50" />
+                </div>
+              </div>
+              <div style="margin-bottom:10px;">
+                <button type="button" class="btn-sm" id="btnVideoCenter" style="width:100%;justify-content:center;">↺ Căn giữa Video (X: 50% · Y: 50%)</button>
               </div>
               <label style="display:flex;align-items:center;justify-content:space-between;background:#0d1016;border:1px solid var(--border);border-radius:9px;padding:9px 11px;font-size:12.5px;margin-bottom:12px;cursor:pointer;">
                 <span>⇄ Lật ngang video (không lật chữ/phụ đề)</span>
@@ -2635,6 +2757,7 @@
     let icons = [];
     let outros = [];
     let layers = [];
+    let videoLayerIndex = 0; // 0 = very top, layers.length = very bottom (default)
     let selectedLayerId = null;
     let layerNatRatios = {}; // path -> aspect ratio (w/h)
     let activeKenBurns = 'none';
@@ -2760,6 +2883,29 @@
       return upd;
     }
     const updZoom = bindRange('pZoom', 'vZoom', '%');
+    const updVideoX = bindRange('pVideoX', 'vVideoX', '%');
+    const updVideoY = bindRange('pVideoY', 'vVideoY', '%');
+    function syncVideoMirrors() {
+      const z = $('pZoom').value, vx = $('pVideoX').value, vy = $('pVideoY').value;
+      if ($('pMainZoomMirror')) { $('pMainZoomMirror').value = z; $('vMainZoomMirror').textContent = `${z}%`; }
+      if ($('pMainXMirror')) { $('pMainXMirror').value = vx; $('vMainXMirror').textContent = `${vx}%`; }
+      if ($('pMainYMirror')) { $('pMainYMirror').value = vy; $('vMainYMirror').textContent = `${vy}%`; }
+      const mainZoomB = document.querySelector('#layersList .layer-main-row b');
+      if (mainZoomB) mainZoomB.textContent = `${z}%`;
+    }
+    if ($('pMainZoomMirror')) $('pMainZoomMirror').addEventListener('input', () => { $('pZoom').value = $('pMainZoomMirror').value; updZoom(); syncVideoMirrors(); updateCanvasPreview(); });
+    if ($('pMainXMirror')) $('pMainXMirror').addEventListener('input', () => { $('pVideoX').value = $('pMainXMirror').value; updVideoX(); syncVideoMirrors(); updateCanvasPreview(); });
+    if ($('pMainYMirror')) $('pMainYMirror').addEventListener('input', () => { $('pVideoY').value = $('pMainYMirror').value; updVideoY(); syncVideoMirrors(); updateCanvasPreview(); });
+    const resetMainPos = (alsoResetZoom) => {
+      $('pVideoX').value = 50; updVideoX();
+      $('pVideoY').value = 50; updVideoY();
+      if (alsoResetZoom) { $('pZoom').value = 100; updZoom(); }
+      syncVideoMirrors();
+      updateCanvasPreview();
+    };
+    if ($('btnVideoCenter')) $('btnVideoCenter').addEventListener('click', () => resetMainPos(false));
+    if ($('btnMainCenterOnly')) $('btnMainCenterOnly').addEventListener('click', () => resetMainPos(false));
+    if ($('btnMainReset')) $('btnMainReset').addEventListener('click', () => resetMainPos(true));
     const updSpeed = bindRange('pSpeed', 'vSpeed', 'x');
     const updAudioVol = () => {
       const v = Number($('pAudioVol').value ?? 100);
@@ -3128,10 +3274,39 @@
     });
     $('btnClearSample').addEventListener('click', (e) => { e.stopPropagation(); $('sampleVideoPath').value = ''; refreshPickDisplays(); updateCanvasPreview(); });
     $('btnClearCookies').addEventListener('click', (e) => { e.stopPropagation(); $('sCookies').value = ''; refreshPickDisplays(); });
-    $('btnOvFull').addEventListener('click', () => { $('pOvW').value = 100; updOvW(); $('pOvX').value = 50; updOvX(); syncActiveImgFromControls(); updateCanvasPreview(); });
-    $('btnOvTop').addEventListener('click', () => { $('pOvY').value = 0; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
-    $('btnOvBottom').addEventListener('click', () => { $('pOvY').value = 100; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
-    $('btnOvCenter').addEventListener('click', () => { $('pOvX').value = 50; updOvX(); $('pOvY').value = 50; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
+    $('btnOvFull').addEventListener('click', () => { const l = getSelectedImageLayer(); if (l) { l.freePos = false; delete l.leftPct; delete l.topPct; } $('pOvW').value = 100; updOvW(); $('pOvX').value = 50; updOvX(); syncActiveImgFromControls(); updateCanvasPreview(); });
+    $('btnOvTop').addEventListener('click', () => { const l = getSelectedImageLayer(); if (l) { l.freePos = false; delete l.leftPct; delete l.topPct; } $('pOvY').value = 0; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
+    $('btnOvBottom').addEventListener('click', () => { const l = getSelectedImageLayer(); if (l) { l.freePos = false; delete l.leftPct; delete l.topPct; } $('pOvY').value = 100; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
+    $('btnOvCenter').addEventListener('click', () => { const l = getSelectedImageLayer(); if (l) { l.freePos = false; delete l.leftPct; delete l.topPct; } $('pOvX').value = 50; updOvX(); $('pOvY').value = 50; updOvY(); syncActiveImgFromControls(); updateCanvasPreview(); });
+    function renderOvFlipBtns() {
+      const l = getSelectedImageLayer();
+      const fh = Boolean(l && l.flipH);
+      const fv = Boolean(l && l.flipV);
+      if ($('btnOvFlipH')) {
+        $('btnOvFlipH').style.background = fh ? 'rgba(245,158,11,.2)' : '';
+        $('btnOvFlipH').style.borderColor = fh ? '#f59e0b' : '';
+        $('btnOvFlipH').style.color = fh ? '#fbbf24' : '';
+      }
+      if ($('btnOvFlipV')) {
+        $('btnOvFlipV').style.background = fv ? 'rgba(245,158,11,.2)' : '';
+        $('btnOvFlipV').style.borderColor = fv ? '#f59e0b' : '';
+        $('btnOvFlipV').style.color = fv ? '#fbbf24' : '';
+      }
+    }
+    if ($('btnOvFlipH')) $('btnOvFlipH').addEventListener('click', () => {
+      const l = getSelectedImageLayer();
+      if (!l) return;
+      l.flipH = !l.flipH;
+      renderOvFlipBtns();
+      updateCanvasPreview();
+    });
+    if ($('btnOvFlipV')) $('btnOvFlipV').addEventListener('click', () => {
+      const l = getSelectedImageLayer();
+      if (!l) return;
+      l.flipV = !l.flipV;
+      renderOvFlipBtns();
+      updateCanvasPreview();
+    });
 
     // Multi-Layer helpers & Kho Ảnh Banner/Icon
     function newLayerId() {
@@ -3236,8 +3411,16 @@
       l.path = $('pOverlayImg').value.trim();
       l.widthPct = Number($('pOvW').value || 100);
       l.heightPct = Number($('pOvH').value || 0);
-      l.xPct = Number($('pOvX').value ?? 50);
-      l.yPct = Number($('pOvY').value ?? 100);
+      const rawX = Number($('pOvX').value ?? 50);
+      const rawY = Number($('pOvY').value ?? 100);
+      if (l.freePos || rawX < 0 || rawX > 100 || rawY < 0 || rawY > 100) {
+        l.freePos = true;
+        l.leftPct = rawX;
+        l.topPct = rawY;
+      } else {
+        l.xPct = rawX;
+        l.yPct = rawY;
+      }
       l.fit = activeOvFit;
       l.opacity = Number($('pOvOp').value ?? 100);
       l.blur = Number($('pOvBlur').value || 0);
@@ -3274,7 +3457,14 @@
       const l = getSelectedLayer();
       const imgCard = $('layerEditorImgCard');
       const txtCard = $('layerEditorTxtCard');
-      if (l && l.type === 'image') {
+      const mainCard = $('layerEditorMainCard');
+      if (selectedLayerId === '__main__') {
+        imgCard.style.display = 'none';
+        txtCard.style.display = 'none';
+        if (mainCard) mainCard.style.display = '';
+        syncVideoMirrors();
+      } else if (l && l.type === 'image') {
+        if (mainCard) mainCard.style.display = 'none';
         imgCard.style.display = '';
         txtCard.style.display = 'none';
         activeOvSrc = l.sourceType === 'video_frame' ? 'video_frame' : 'image';
@@ -3282,8 +3472,8 @@
         $('pOverlayImg').value = l.path || '';
         $('pOvW').value = l.widthPct ?? 100; updOvW();
         $('pOvH').value = l.heightPct ?? 0; updOvH();
-        $('pOvX').value = l.xPct ?? 50; updOvX();
-        $('pOvY').value = l.yPct ?? 100; updOvY();
+        $('pOvX').value = l.freePos ? (l.leftPct ?? 0) : (l.xPct ?? 50); updOvX();
+        $('pOvY').value = l.freePos ? (l.topPct ?? 0) : (l.yPct ?? 100); updOvY();
         $('pOvOp').value = l.opacity ?? 100; updOvOp();
         $('pOvBlur').value = l.blur ?? 0; updOvBlur();
         $('pOvRad').value = l.radius ?? 0; updOvRad();
@@ -3291,12 +3481,15 @@
         $('pOvEnd').value = l.end ?? '';
         activeOvFit = l.fit || 'cover';
         renderOvFitBtns();
+        renderOvFlipBtns();
       } else if (l && l.type === 'text') {
+        if (mainCard) mainCard.style.display = 'none';
         imgCard.style.display = 'none';
         txtCard.style.display = '';
         $('pTxtStart').value = l.start ?? '';
         $('pTxtEnd').value = l.end ?? '';
       } else {
+        if (mainCard) mainCard.style.display = 'none';
         imgCard.style.display = 'none';
         txtCard.style.display = 'none';
       }
@@ -3325,15 +3518,34 @@
       refreshPickDisplays();
     }
 
+    function clampVideoLayerIndex() {
+      videoLayerIndex = Math.max(0, Math.min(layers.length, Math.round(Number.isFinite(videoLayerIndex) ? videoLayerIndex : layers.length)));
+    }
+    function buildUnifiedDisplayStack() {
+      clampVideoLayerIndex();
+      const stack = layers.map((l) => ({ kind: 'overlay', id: l.id, layer: l }));
+      stack.splice(videoLayerIndex, 0, { kind: 'main', id: '__main__', layer: null });
+      return stack;
+    }
+
     function renderLayersList() {
-      $('layersCount').textContent = layers.length;
-      if ($('layerMainZoom')) $('layerMainZoom').textContent = `${$('pZoom').value}%`;
+      clampVideoLayerIndex();
+      $('layersCount').textContent = layers.length + 1;
       const box = $('layersList');
-      if (layers.length === 0) {
-        box.innerHTML = '<div style="font-size:11.5px;color:var(--muted);text-align:center;padding:8px 0;">Chưa có lớp phủ nào — bấm nút phía trên để thêm!</div>';
-        return;
-      }
-      box.innerHTML = layers.map((l, idx) => {
+      const stack = buildUnifiedDisplayStack();
+      box.innerHTML = stack.map((item, sIdx) => {
+        if (item.kind === 'main') {
+          const isSel = selectedLayerId === '__main__';
+          return `
+            <div class="layer-main-row ${isSel ? 'selected' : ''}" data-lid="__main__" style="margin-bottom:5px;" title="Bấm để chọn Video chính · ↑/↓ để xếp trên/dưới các lớp ảnh &amp; chữ">
+              <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🎞 Video chính</span>
+              <b style="margin-right:6px;">${esc($('pZoom').value)}%</b>
+              <button type="button" class="layer-act" data-lact="up" data-lid="__main__" title="Đẩy Video chính lên trên" ${sIdx === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="layer-act" data-lact="down" data-lid="__main__" title="Đẩy Video chính xuống dưới" ${sIdx === stack.length - 1 ? 'disabled' : ''}>↓</button>
+            </div>
+          `;
+        }
+        const l = item.layer;
         const isSel = l.id === selectedLayerId;
         const isTxt = l.type === 'text';
         const ico = isTxt ? '<span style="color:#818cf8;font-weight:900;">T</span>' : (l.sourceType === 'video_frame' ? '🎞' : '<span style="color:#fbbf24;">🖼</span>');
@@ -3342,8 +3554,8 @@
           <div class="layer-row ${isSel ? 'selected' : ''} ${isTxt ? 'is-text' : ''}" data-lid="${esc(l.id)}">
             <span class="layer-ico">${ico}</span>
             <span class="layer-name">${esc(label)}</span>
-            <button type="button" class="layer-act" data-lact="up" data-lid="${esc(l.id)}" title="Đẩy lên trên" ${idx === 0 ? 'disabled' : ''}>↑</button>
-            <button type="button" class="layer-act" data-lact="down" data-lid="${esc(l.id)}" title="Đẩy xuống dưới" ${idx === layers.length - 1 ? 'disabled' : ''}>↓</button>
+            <button type="button" class="layer-act" data-lact="up" data-lid="${esc(l.id)}" title="Đẩy lên trên" ${sIdx === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="layer-act" data-lact="down" data-lid="${esc(l.id)}" title="Đẩy xuống dưới" ${sIdx === stack.length - 1 ? 'disabled' : ''}>↓</button>
             <button type="button" class="layer-act" data-lact="dup" data-lid="${esc(l.id)}" title="Nhân bản">⧉</button>
             <button type="button" class="layer-act del" data-lact="del" data-lid="${esc(l.id)}" title="Xóa lớp">🗑</button>
           </div>
@@ -3364,26 +3576,40 @@
         e.stopPropagation();
         const id = actBtn.dataset.lid;
         const act = actBtn.dataset.lact;
-        const idx = layers.findIndex((l) => l.id === id);
-        if (idx < 0) return;
-        if (act === 'up' && idx > 0) {
-          [layers[idx - 1], layers[idx]] = [layers[idx], layers[idx - 1]];
-        } else if (act === 'down' && idx < layers.length - 1) {
-          [layers[idx + 1], layers[idx]] = [layers[idx], layers[idx + 1]];
-        } else if (act === 'dup') {
-          const clone = { ...layers[idx], id: newLayerId(), yPct: Math.min(100, Number(layers[idx].yPct ?? 50) + 5) };
-          layers.splice(idx, 0, clone);
-          selectedLayerId = clone.id;
-        } else if (act === 'del') {
-          layers.splice(idx, 1);
-          if (selectedLayerId === id) selectedLayerId = layers[Math.min(idx, layers.length - 1)]?.id || null;
-          syncControlsFromSelectedLayer();
+        const stack = buildUnifiedDisplayStack();
+        const sIdx = stack.findIndex((it) => it.id === id);
+        if (sIdx < 0) return;
+
+        if (act === 'up' && sIdx > 0) {
+          [stack[sIdx - 1], stack[sIdx]] = [stack[sIdx], stack[sIdx - 1]];
+          layers = stack.filter((it) => it.kind === 'overlay').map((it) => it.layer);
+          videoLayerIndex = stack.findIndex((it) => it.kind === 'main');
+        } else if (act === 'down' && sIdx < stack.length - 1) {
+          [stack[sIdx + 1], stack[sIdx]] = [stack[sIdx], stack[sIdx + 1]];
+          layers = stack.filter((it) => it.kind === 'overlay').map((it) => it.layer);
+          videoLayerIndex = stack.findIndex((it) => it.kind === 'main');
+        } else if (id !== '__main__') {
+          const idx = layers.findIndex((l) => l.id === id);
+          if (idx >= 0) {
+            if (act === 'dup') {
+              const clone = { ...layers[idx], id: newLayerId(), yPct: Math.min(100, Number(layers[idx].yPct ?? 50) + 5) };
+              layers.splice(idx, 0, clone);
+              if (idx <= videoLayerIndex) videoLayerIndex++;
+              selectedLayerId = clone.id;
+            } else if (act === 'del') {
+              layers.splice(idx, 1);
+              if (idx < videoLayerIndex) videoLayerIndex--;
+              clampVideoLayerIndex();
+              if (selectedLayerId === id) selectedLayerId = layers[Math.min(idx, layers.length - 1)]?.id || '__main__';
+              syncControlsFromSelectedLayer();
+            }
+          }
         }
         renderLayersList();
         updateCanvasPreview();
         return;
       }
-      const row = e.target.closest('.layer-row[data-lid]');
+      const row = e.target.closest('.layer-row[data-lid], .layer-main-row[data-lid]');
       if (row) selectLayer(row.dataset.lid);
     });
 
@@ -3622,6 +3848,9 @@
       editingPresetId = p?.id || null;
       $('pName').value = p?.name || '';
       $('pZoom').value = p?.zoomPercent ?? 110; updZoom();
+      $('pVideoX').value = p?.videoXPercent ?? 50; updVideoX();
+      $('pVideoY').value = p?.videoYPercent ?? 50; updVideoY();
+      syncVideoMirrors();
       $('pSpeed').value = p?.speed ?? 1.1; updSpeed(); syncSpdPills();
       $('pFlipH').checked = Boolean(p?.flipH);
       activeKenBurns = p?.kenBurns || 'none'; renderKbBtns();
@@ -3657,7 +3886,10 @@
       $('pSubX').value = p?.subXPercent ?? 50; updSubX();
       $('pSubY').value = p?.subYPercent ?? 62; updSubY();
       layers = presetToLayers(p);
-      selectedLayerId = layers[0]?.id || null;
+      videoLayerIndex = (p?.videoLayerIndex !== undefined && p?.videoLayerIndex !== null && p?.videoLayerIndex !== '')
+        ? Math.max(0, Math.min(layers.length, Math.round(Number(p.videoLayerIndex))))
+        : layers.length;
+      selectedLayerId = layers[0]?.id || '__main__';
       $('pOutro').value = p?.outroPath || '';
       activeExpFps = [0, 24, 30, 60].includes(Number(p?.exportFps)) ? Number(p.exportFps) : 30;
       activeExpRes = ['keep', '1080x1920', '720x1280'].includes(p?.exportRes) ? p.exportRes : '1080x1920';
@@ -3680,6 +3912,9 @@
         ...(includeId && editingPresetId ? { id: editingPresetId } : {}),
         name: $('pName').value.trim() || 'Preset mới',
         zoomPercent: Number($('pZoom').value),
+        videoXPercent: Number($('pVideoX').value ?? 50),
+        videoYPercent: Number($('pVideoY').value ?? 50),
+        videoLayerIndex,
         speed: Number($('pSpeed').value),
         flipH: $('pFlipH').checked,
         kenBurns: activeKenBurns,
@@ -3805,18 +4040,32 @@
       const stageW = 288;
       const stageH = 512;
 
-      // 1. Background (zoom, flip, basic color filters)
-      const zoom = Number($('pZoom').value || 100) / 100;
+      // 1. Background main video (scale/zoom, X/Y position, flip, basic color filters)
+      const zoom = Math.max(0.3, Math.min(3, Number($('pZoom').value || 100) / 100));
+      const vidX = Number($('pVideoX').value ?? 50);
+      const vidY = Number($('pVideoY').value ?? 50);
       const flip = $('pFlipH').checked ? -1 : 1;
       const bright = 1 + Number($('pBright').value || 0);
       const contrast = Number($('pContrast').value || 1);
       const sat = Number($('pSat').value || 1);
       const filterCss = `brightness(${bright.toFixed(2)}) contrast(${contrast.toFixed(2)}) saturate(${sat.toFixed(2)})`;
-      const transformCss = `scale(${(zoom * flip).toFixed(3)}, ${zoom.toFixed(3)})`;
+      const mW = stageW * zoom;
+      const mH = stageH * zoom;
+      const mLeft = stageW * (vidX / 100) - mW / 2;
+      const mTop = stageH * (vidY / 100) - mH / 2;
+      const flipTransform = flip < 0 ? 'scaleX(-1)' : 'none';
 
       const sampleP = $('sampleVideoPath').value.trim();
       const bgSvg = $('canvasDefaultBg');
       const bgVid = $('canvasSampleVid');
+      const applyMainBox = (el) => {
+        el.style.width = `${mW}px`;
+        el.style.height = `${mH}px`;
+        el.style.left = `${mLeft}px`;
+        el.style.top = `${mTop}px`;
+        el.style.filter = filterCss;
+        el.style.transform = flipTransform;
+      };
       if (sampleP) {
         bgSvg.style.display = 'none';
         bgVid.style.display = 'block';
@@ -3825,15 +4074,23 @@
           bgVid.dataset.curSrc = targetSrc;
           bgVid.src = targetSrc;
         }
-        bgVid.style.filter = filterCss;
-        bgVid.style.transform = transformCss;
+        applyMainBox(bgVid);
       } else {
         bgVid.style.display = 'none';
         bgVid.pause();
         bgSvg.style.display = 'block';
-        bgSvg.style.filter = filterCss;
-        bgSvg.style.transform = transformCss;
+        applyMainBox(bgSvg);
       }
+      const mainBox = $('canvasMainBox');
+      if (mainBox) {
+        mainBox.classList.toggle('active', selectedLayerId === '__main__');
+        mainBox.style.width = `${mW}px`;
+        mainBox.style.height = `${mH}px`;
+        mainBox.style.left = `${mLeft}px`;
+        mainBox.style.top = `${mTop}px`;
+        if ($('canvasMainTag')) $('canvasMainTag').textContent = `Video chính · ${Math.round(zoom * 100)}%`;
+      }
+      syncVideoMirrors();
 
       // 2. Subtle LUT preview tint
       const lutP = $('pLutPath').value.trim();
@@ -3842,8 +4099,12 @@
       $('canvasLutTint').style.background = tint;
       $('canvasLutTint').style.opacity = tint ? (lutStr * 0.65).toFixed(2) : '0';
 
-      // 3 & 4. Dynamic Multi-Layer overlays inside #canvasLayersRoot (bottom-to-top z-order!)
-      if ($('layerMainZoom')) $('layerMainZoom').textContent = `${$('pZoom').value}%`;
+      // 3 & 4. Dynamic Multi-Layer z-order (including Video chính anywhere in the stack!)
+      const drawStack = [...buildUnifiedDisplayStack()].reverse(); // bottom-to-top
+      const mainDrawIdx = drawStack.findIndex((it) => it.kind === 'main');
+      const clipEl = $('canvasClip');
+      if (clipEl) clipEl.style.zIndex = String(2 + (mainDrawIdx >= 0 ? mainDrawIdx : 0));
+
       const root = $('canvasLayersRoot');
       const liveIds = new Set(layers.map((l) => l.id));
       // Remove stale DOM nodes
@@ -3851,10 +4112,11 @@
         if (!liveIds.has(ch.dataset.lid)) ch.remove();
       });
 
-      const drawOrder = [...layers].reverse();
       const activeTwLayers = new Set();
 
-      drawOrder.forEach((l, di) => {
+      drawStack.forEach((stackItem, di) => {
+        if (stackItem.kind === 'main') return;
+        const l = stackItem.layer;
         const zIdx = 2 + di;
         const isSel = l.id === selectedLayerId;
 
@@ -3897,10 +4159,11 @@
             vf.textContent = 'Chưa chọn ảnh';
           }
 
-          const wPct = Math.max(5, Math.min(100, Number(l.widthPct ?? 100)));
-          const hPct = Math.max(0, Math.min(100, Number(l.heightPct ?? 0)));
-          const xPct = Math.max(0, Math.min(100, Number(l.xPct ?? 50)));
-          const yPct = Math.max(0, Math.min(100, Number(l.yPct ?? 100)));
+          const wPct = Math.max(5, Math.min(300, Number(l.widthPct ?? 100)));
+          const hPct = Math.max(0, Math.min(300, Number(l.heightPct ?? 0)));
+          const useFreePos = Boolean(l.freePos) || (l.leftPct !== undefined && l.leftPct !== null && l.leftPct !== '');
+          const xPct = Math.max(-200, Math.min(300, Number(l.xPct ?? 50)));
+          const yPct = Math.max(-200, Math.min(300, Number(l.yPct ?? 100)));
           const op = Math.max(0, Math.min(100, Number(l.opacity ?? 100))) / 100;
           const blurPx = Math.max(0, Number(l.blur || 0));
           const radPx = Math.max(0, Number(l.radius || 0));
@@ -3909,17 +4172,25 @@
           const ovW = (stageW * wPct) / 100;
           const ovH = hPct > 0 ? (stageH * hPct) / 100 : (ovW / Math.max(0.1, ratio));
           el.style.display = 'block';
+          el.style.pointerEvents = 'auto';
           el.style.width = `${ovW}px`;
           el.style.height = `${ovH}px`;
-          el.style.left = `${(stageW - ovW) * (xPct / 100)}px`;
-          el.style.top = `${(stageH - ovH) * (yPct / 100)}px`;
+          if (useFreePos) {
+            el.style.left = `${stageW * (Number(l.leftPct ?? 0) / 100)}px`;
+            el.style.top = `${stageH * (Number(l.topPct ?? 0) / 100)}px`;
+          } else {
+            el.style.left = `${(stageW - ovW) * (xPct / 100)}px`;
+            el.style.top = `${(stageH - ovH) * (yPct / 100)}px`;
+          }
           el.style.opacity = op.toFixed(2);
           const rCss = `${(radPx * (stageW / 1080)).toFixed(1)}px`;
           el.style.borderRadius = rCss;
           clip.style.borderRadius = rCss;
           im.style.objectFit = l.fit === 'stretch' ? 'fill' : (l.fit === 'contain' ? 'contain' : 'cover');
           im.style.filter = blurPx > 0 ? `blur(${(blurPx * 0.7).toFixed(1)}px)` : 'none';
-          im.style.transform = blurPx > 0 ? 'scale(1.06)' : 'none';
+          const sx = (blurPx > 0 ? 1.06 : 1) * (l.flipH ? -1 : 1);
+          const sy = (blurPx > 0 ? 1.06 : 1) * (l.flipV ? -1 : 1);
+          im.style.transform = (sx !== 1 || sy !== 1) ? `scale(${sx}, ${sy})` : 'none';
           im.style.borderRadius = rCss;
           vf.style.backdropFilter = blurPx > 0 ? `blur(${Math.min(20, blurPx * 0.5).toFixed(1)}px)` : 'none';
         } else if (l.type === 'text') {
@@ -4081,7 +4352,9 @@
     // Bind live update on ALL preset editor controls (sync active layer!)
     const onInspectorChange = (e) => {
       const id = e.target?.id || '';
-      if (/^(pOverlayImg|pOvW|pOvH|pOvX|pOvY|pOvOp|pOvBlur|pOvRad|pOvStart|pOvEnd)$/.test(id)) {
+      if (/^(pZoom|pVideoX|pVideoY)$/.test(id)) {
+        syncVideoMirrors();
+      } else if (/^(pOverlayImg|pOvW|pOvH|pOvX|pOvY|pOvOp|pOvBlur|pOvRad|pOvStart|pOvEnd)$/.test(id)) {
         syncActiveImgFromControls();
       } else if (/^(pText|pTextFont|pTextSize|pTextColor|pTextStroke|pTextStrokeColor|pTextBg|pTextBgOp|pTextBgColor|pTextX|pTextY|pTextAnimSpd|pTxtStart|pTxtEnd)$/.test(id)) {
         if (id === 'pText' && e.target.value.trim() && !getSelectedTextLayer()) {
@@ -4096,69 +4369,143 @@
     $('tab-presets').addEventListener('input', onInspectorChange);
     $('tab-presets').addEventListener('change', onInspectorChange);
 
-    // Direct Click, Drag & Resize on ANY layer inside #canvasLayersRoot!
+    // Direct Click, Drag & Resize on Main Video + ANY layer (images can overflow freely outside 9:16 frame!)
     (function initCanvasDrag() {
+      const stage = $('canvasStage');
       const root = $('canvasLayersRoot');
       const stageW = 288;
       const stageH = 512;
       let dragState = null;
 
-      root.addEventListener('pointerdown', (e) => {
-        const node = e.target.closest('.canvas-ov, .canvas-text');
-        if (!node) return;
-        const lid = node.dataset.lid;
-        const layer = layers.find((x) => x.id === lid);
-        if (!layer) return;
-        e.preventDefault();
-        if (selectedLayerId !== lid) {
-          selectedLayerId = lid;
-          renderLayersList();
-          syncControlsFromSelectedLayer();
-          updateCanvasPreview();
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#canvasSub')) return;
+
+        // A. Resize handle on Main Video (cyan corners)
+        const mHandle = e.target.closest('.mhandle');
+        if (mHandle) {
+          e.preventDefault();
+          e.stopPropagation();
+          selectLayer('__main__');
+          const origZoom = Number($('pZoom').value || 100);
+          mHandle.setPointerCapture(e.pointerId);
+          dragState = {
+            kind: 'main-resize',
+            corner: mHandle.dataset.mresize,
+            startX: e.clientX,
+            startY: e.clientY,
+            origZoom,
+            origW: stageW * (origZoom / 100),
+            origH: stageH * (origZoom / 100),
+          };
+          return;
         }
-        const handle = e.target.closest('.handle');
-        const rect = node.getBoundingClientRect();
-        node.setPointerCapture(e.pointerId);
-        dragState = {
-          el: node,
-          layer,
-          mode: layer.type === 'image' && handle ? handle.dataset.resize : 'move',
-          startX: e.clientX,
-          startY: e.clientY,
-          origW: rect.width,
-          origH: rect.height,
-          origLeft: node.offsetLeft,
-          origTop: node.offsetTop,
-        };
+
+        // B. Overlay Image / Text layers
+        const node = e.target.closest('.canvas-ov, .canvas-text');
+        if (node) {
+          const lid = node.dataset.lid;
+          const layer = layers.find((x) => x.id === lid);
+          if (!layer) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (selectedLayerId !== lid) {
+            selectedLayerId = lid;
+            renderLayersList();
+            syncControlsFromSelectedLayer();
+            updateCanvasPreview();
+          }
+          const handle = e.target.closest('.handle');
+          const rect = node.getBoundingClientRect();
+          node.setPointerCapture(e.pointerId);
+          dragState = {
+            kind: 'layer',
+            el: node,
+            layer,
+            mode: layer.type === 'image' && handle ? handle.dataset.resize : 'move',
+            startX: e.clientX,
+            startY: e.clientY,
+            origW: rect.width,
+            origH: rect.height,
+            origLeft: node.offsetLeft,
+            origTop: node.offsetTop,
+          };
+          return;
+        }
+
+        // C. Dragging Main Video background directly
+        if (e.target.closest('#canvasClip')) {
+          e.preventDefault();
+          selectLayer('__main__');
+          $('canvasClip').setPointerCapture(e.pointerId);
+          dragState = {
+            kind: 'main-move',
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: Number($('pVideoX').value ?? 50),
+            origY: Number($('pVideoY').value ?? 50),
+          };
+        }
       });
 
-      root.addEventListener('pointermove', (e) => {
+      window.addEventListener('pointermove', (e) => {
         if (!dragState) return;
         const dx = e.clientX - dragState.startX;
         const dy = e.clientY - dragState.startY;
+
+        if (dragState.kind === 'main-move') {
+          const nx = Math.max(-100, Math.min(200, Math.round(dragState.origX + (dx / stageW) * 100)));
+          const ny = Math.max(-100, Math.min(200, Math.round(dragState.origY + (dy / stageH) * 100)));
+          $('pVideoX').value = nx; updVideoX();
+          $('pVideoY').value = ny; updVideoY();
+          syncVideoMirrors();
+          updateCanvasPreview();
+          return;
+        }
+
+        if (dragState.kind === 'main-resize') {
+          const signX = (dragState.corner === 'ne' || dragState.corner === 'se') ? 1 : -1;
+          const signY = (dragState.corner === 'sw' || dragState.corner === 'se') ? 1 : -1;
+          const delta = Math.abs(dx) >= Math.abs(dy) ? (dx * 2 * signX) / stageW : (dy * 2 * signY) / stageH;
+          const nz = Math.max(30, Math.min(300, Math.round(dragState.origZoom + delta * 100)));
+          $('pZoom').value = nz; updZoom();
+          syncVideoMirrors();
+          updateCanvasPreview();
+          return;
+        }
+
         const l = dragState.layer;
         if (dragState.mode === 'move') {
-          const maxLeft = Math.max(0, stageW - dragState.origW);
-          const maxTop = Math.max(0, stageH - dragState.origH);
-          const nl = Math.max(0, Math.min(maxLeft, dragState.origLeft + dx));
-          const nt = Math.max(0, Math.min(maxTop, dragState.origTop + dy));
-          l.xPct = maxLeft > 0 ? Math.round((nl / maxLeft) * 100) : 50;
-          l.yPct = maxTop > 0 ? Math.round((nt / maxTop) * 100) : 50;
           if (l.type === 'image') {
-            $('pOvX').value = l.xPct; updOvX();
-            $('pOvY').value = l.yPct; updOvY();
+            // Free 2D dragging anywhere — even partially or mostly outside the 9:16 video!
+            l.freePos = true;
+            l.leftPct = Math.max(-250, Math.min(350, Math.round(((dragState.origLeft + dx) / stageW) * 1000) / 10));
+            l.topPct = Math.max(-250, Math.min(350, Math.round(((dragState.origTop + dy) / stageH) * 1000) / 10));
+            $('pOvX').value = Math.max(-100, Math.min(200, Math.round(l.leftPct))); updOvX();
+            $('pOvY').value = Math.max(-100, Math.min(200, Math.round(l.topPct))); updOvY();
           } else {
+            const maxLeft = Math.max(0, stageW - dragState.origW);
+            const maxTop = Math.max(0, stageH - dragState.origH);
+            const nl = Math.max(0, Math.min(maxLeft, dragState.origLeft + dx));
+            const nt = Math.max(0, Math.min(maxTop, dragState.origTop + dy));
+            l.xPct = maxLeft > 0 ? Math.round((nl / maxLeft) * 100) : 50;
+            l.yPct = maxTop > 0 ? Math.round((nt / maxTop) * 100) : 50;
             $('pTextX').value = l.xPct; updTextX();
             $('pTextY').value = l.yPct; updTextY();
           }
         } else if (l.type === 'image') {
+          // Lock top-left corner smoothly while resizing up to 300% (even overflowing frame!)
+          if (!l.freePos) {
+            l.freePos = true;
+            l.leftPct = Math.round((dragState.origLeft / stageW) * 1000) / 10;
+            l.topPct = Math.round((dragState.origTop / stageH) * 1000) / 10;
+          }
           if (dragState.mode === 'br' || dragState.mode === 'r') {
-            const newW = Math.max(stageW * 0.05, Math.min(stageW, dragState.origW + dx));
+            const newW = Math.max(stageW * 0.05, Math.min(stageW * 3, dragState.origW + dx));
             l.widthPct = Math.round((newW / stageW) * 100);
             $('pOvW').value = l.widthPct; updOvW();
           }
           if (dragState.mode === 'br' || dragState.mode === 'b') {
-            const newH = Math.max(stageH * 0.05, Math.min(stageH, dragState.origH + dy));
+            const newH = Math.max(stageH * 0.05, Math.min(stageH * 3, dragState.origH + dy));
             l.heightPct = Math.round((newH / stageH) * 100);
             $('pOvH').value = l.heightPct; updOvH();
           }
@@ -4167,8 +4514,8 @@
       });
 
       const endDrag = () => { dragState = null; };
-      root.addEventListener('pointerup', endDrag);
-      root.addEventListener('pointercancel', endDrag);
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
 
       // 2D Drag & drop for Auto-Subtitle preview (left/right/up/down)
       const subEl = $('canvasSub');
@@ -6353,7 +6700,7 @@
               <button type="button" class="btn-sm" data-fbact="test-sheet" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Test đăng 1 bài từ Sheet" style="padding:4px 6px;font-size:10.5px;border-color:#f59e0b;color:#fde68a;opacity:${a.hasSheet ? '1' : '.45'};">🧪</button>
               <button type="button" class="btn-sm" data-fbact="dry-run" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Kiểm tra dữ liệu Sheet (không đăng)" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">👁</button>
               <button type="button" class="btn-sm" data-fbact="retry-skipped" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Thử lại các dòng đã bỏ qua" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">↻</button>
-              <button type="button" class="btn-sm" data-fbact="reset-state" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Reset tiến độ Sheet để chạy lại từ đầu" style="padding:4px 6px;font-size:10.5px;color:#fca5a5;opacity:${a.hasSheet ? '1' : '.45'};">↺</button>
+              <button type="button" class="btn-sm" data-fbact="reset-state" data-fbname="${esc(a.name)}" ${(a.hasSheet || a.lastBatch || (a.sheetProgress?.total || 0) > 0) ? '' : 'disabled'} title="Reset tiến độ chạy (cả Sheet &amp; Batch) về 0 — giữ nguyên cặp video &amp; lịch sử đăng" style="padding:4px 6px;font-size:10.5px;color:#fca5a5;opacity:${(a.hasSheet || a.lastBatch || (a.sheetProgress?.total || 0) > 0) ? '1' : '.45'};">↺</button>
             </div>
             <div style="display:flex;gap:4px;">
               <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="flex:1;padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
@@ -6675,8 +7022,8 @@
     // Event bindings for FB Poster tab
     $('btnFbPostRefresh').addEventListener('click', loadPosterTab);
     $('btnFbCheckSelectedVias').addEventListener('click', async () => {
-      const targets = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && a.hasSheet && !a.running);
-      if (targets.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đã có Google Sheet (và đang không chạy)!', true);
+      const targets = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && !a.running);
+      if (targets.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đang không chạy!', true);
       let ok = 0;
       for (const a of targets) {
         try {
@@ -6684,7 +7031,7 @@
           ok++;
         } catch (err) { toast(`${a.name}: ${err.message}`, true); }
       }
-      if (ok > 0) toast(`Đã bắt đầu Check Page ẩn cho ${ok} VIA!`);
+      if (ok > 0) toast(`Đã bắt đầu Check Page ẩn (ưu tiên mục A. PAGE ĐÍCH) cho ${ok} VIA!`);
     });
     if ($('btnFbRunSheetsSelected')) {
       $('btnFbRunSheetsSelected').addEventListener('click', async () => {
@@ -7096,7 +7443,7 @@
           openFbProgModal(name);
           return;
         }
-        if (act === 'reset-state' && !confirm(`Xóa tiến độ Google Sheet đã lưu của "${name}" để chạy lại từ dòng bắt đầu?`)) {
+        if (act === 'reset-state' && !confirm(`Reset tiến độ chạy (cả Sheet & Batch hiện tại) của "${name}" về 0?\n(Giữ nguyên danh sách Page, cặp video đã ghép và lịch sử đã đăng!)`)) {
           return;
         }
         if (act === 'wipe-data') {

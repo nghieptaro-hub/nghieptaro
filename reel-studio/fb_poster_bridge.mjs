@@ -653,6 +653,31 @@ export function writeQueueCsv(accountName, rows, batchId = '') {
   return { batchId: stamp, csvPath, statePath, count: rows.length };
 }
 
+/**
+ * Write a dedicated CSV for --check-pages using the VIA's "A. PAGE ĐÍCH" list
+ * WITHOUT touching last_batches.json or any dispatch queue state.
+ */
+export function writeCheckPagesCsv(accountName, pages) {
+  fs.mkdirSync(QUEUE_DIR, { recursive: true });
+  const csvPath = path.join(QUEUE_DIR, `${accountName}_check_pages.csv`);
+  const lines = [
+    'Reel Studio Check Pages Queue,,,,',
+    'ID,Page,Link File,Conten,Chap',
+  ];
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    lines.push([
+      csvCell(p.id || p.label || `P${i + 1}`),
+      csvCell(p.pageUrl || ''),
+      '',
+      '',
+      '',
+    ].join(','));
+  }
+  fs.writeFileSync(csvPath, '\uFEFF' + lines.join('\r\n'), 'utf8');
+  return csvPath;
+}
+
 function killTree(proc) {
   if (!proc || proc.exitCode !== null) return;
   if (process.platform === 'win32' && proc.pid) {
@@ -680,18 +705,28 @@ export function stopAllPosterWorkers() {
 
 export function resetPosterSheetState(name) {
   if (activeWorkers.has(name)) {
-    throw new Error(`Hãy dừng "${name}" trước khi reset tiến độ trang tính.`);
+    throw new Error(`Hãy dừng "${name}" trước khi reset tiến độ chạy.`);
   }
   const acc = loadPosterAccounts().find((a) => a.name === name);
   if (!acc) throw new Error(`Không tìm thấy nick "${name}".`);
+  let removedCount = 0;
+  // 1. Delete Google Sheet state file
   const sf = acc.stateFile
     ? path.resolve(POSTER_DIR, acc.stateFile)
     : path.join(POSTER_DIR, 'states', `${acc.name}.json`);
   if (fs.existsSync(sf)) {
-    fs.unlinkSync(sf);
-    return true;
+    try { fs.unlinkSync(sf); removedCount++; } catch {}
   }
-  return false;
+  // 2. Delete ALL batch .state.json files for this VIA (keep .csv pairs & posted_history.json intact!)
+  if (fs.existsSync(QUEUE_DIR)) {
+    const prefix = `${acc.name}_`;
+    for (const f of fs.readdirSync(QUEUE_DIR)) {
+      if (f.startsWith(prefix) && f.endsWith('.state.json')) {
+        try { fs.unlinkSync(path.join(QUEUE_DIR, f)); removedCount++; } catch {}
+      }
+    }
+  }
+  return removedCount;
 }
 
 /**
