@@ -1,6 +1,6 @@
 {
-  "version": "2.1.2",
-  "note": "Sua tan goc loi sap JavaScript heap out of memory (4.1 GB): (1) Them backpressure & gom nhip SSE broadcast('job') tranh nghen 30-50 MB/s voi job 400+ bai; (2) Gom nhip ghi jobs.json (2.5-3.5s/lan); (3) Tai su dung mang jobs trong RAM trong findReusableCompletedReel thay vi doc lai 5MB file 406 lan.",
+  "version": "2.1.3",
+  "note": "Them thanh loc bai ngay trong job (Tat ca / Chua xong-Loi / Thieu link / Bi chan-Dan tay / Loi-Thieu TTC / Da xong du) + nut Quet Cmt hang loat (tu dong cao bao khi tim thay link, co nut Dung quet Cmt).",
   "files": [
     "server.mjs",
     "downloader.mjs",

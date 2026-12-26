@@ -4693,6 +4693,7 @@
     // Jobs — 3-Card Auto Pipeline Monitor & Scraper UI
     let plActiveJobId = null;
     let plHistFilter = 'all'; // 'all' | 'issues' | 'done'
+    let plReelFilter = 'all'; // 'all' | 'pending_or_err' | 'no_link' | 'blocked' | 'ttc_err' | 'done'
     let lastScrapedText = '';
 
     function jobIssueCount(j) {
@@ -4782,7 +4783,46 @@
             `;
           }).join('');
 
-      const reelsHtml = (job.reels || []).map((r, idx) => {
+      const isReelFullyDone = (r) => {
+        if (!r || r.status !== 'downloaded') return false;
+        if (r.scrapeStatus !== 'done') return false;
+        const matching = (job.items || []).filter((it) => it.reelUrl === r.url);
+        if (matching.length === 0 || !matching.every((it) => it.status === 'done')) return false;
+        if (job.autoPublishTtc) {
+          const hasChap = /^https?:\/\//i.test(String(r.chap1Url || matching.find((it) => it.chapUrl)?.chapUrl || '').trim());
+          if (!hasChap || r.ttcStatus !== 'done') return false;
+        }
+        return true;
+      };
+      const reelMatchesFilter = (r, flt) => {
+        const matching = (job.items || []).filter((it) => it.reelUrl === r.url);
+        const srcUrl = String(r.sourceUrl || matching[0]?.sourceUrls?.[0] || '').trim();
+        const hasSrc = /^https?:\/\//i.test(srcUrl);
+        const hasChap = /^https?:\/\//i.test(String(r.chap1Url || matching.find((it) => it.chapUrl)?.chapUrl || '').trim());
+        const fullyDone = isReelFullyDone(r);
+        if (flt === 'done') return fullyDone;
+        if (flt === 'pending_or_err') return !fullyDone;
+        if (flt === 'no_link') return r.status === 'downloaded' && !hasSrc && /facebook\.com/i.test(String(r.url || ''));
+        if (flt === 'blocked') return r.status === 'downloaded' && (r.scrapeStatus === 'needs_manual' || r.scrapeStatus === 'await_review' || /cloudflare|captcha|chặn bot/i.test(String(r.scrapeError || '')));
+        if (flt === 'ttc_err') return r.scrapeStatus === 'done' && (!hasChap || r.ttcStatus === 'error');
+        return true;
+      };
+      const allReelsList = job.reels || [];
+      const rfAll = allReelsList.length;
+      const rfNotDone = allReelsList.filter((r) => reelMatchesFilter(r, 'pending_or_err')).length;
+      const rfNoLink = allReelsList.filter((r) => reelMatchesFilter(r, 'no_link')).length;
+      const rfBlocked = allReelsList.filter((r) => reelMatchesFilter(r, 'blocked')).length;
+      const rfTtcErr = allReelsList.filter((r) => reelMatchesFilter(r, 'ttc_err')).length;
+      const rfDone = allReelsList.filter((r) => reelMatchesFilter(r, 'done')).length;
+      const bulkCmtRunning = Boolean(job.bulkCmtRunning);
+
+      const filteredReelEntries = allReelsList
+        .map((r, idx) => ({ r, idx }))
+        .filter(({ r }) => reelMatchesFilter(r, plReelFilter));
+
+      const reelsHtml = filteredReelEntries.length === 0
+        ? `<div style="padding:18px;text-align:center;color:var(--muted);font-size:12px;border:1px dashed var(--border);border-radius:10px;">Không có bài nào khớp bộ lọc hiện tại 🎉</div>`
+        : filteredReelEntries.map(({ r, idx }) => {
         const matchingItems = (job.items || []).filter((it) => it.reelUrl === r.url);
         const firstIt = matchingItems[0] || {};
         const scStatus = r.scrapeStatus || 'pending';
@@ -4923,6 +4963,7 @@
                 <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Xong ${done}/${job.items.length} · ${job.concurrency || 2} luồng song song · Lỗi ${err}</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${bulkCmtRunning ? `<button type="button" class="btn-red btn-sm" id="btnPlStopBulkCmt" data-pljid="${esc(job.id)}" style="font-weight:600;">✕ Dừng quét Cmt</button>` : (rfNoLink > 0 ? `<button type="button" class="btn-sm" id="btnPlBulkCmt" data-pljid="${esc(job.id)}" data-count="${rfNoLink}" title="Quét bình luận Facebook hàng loạt cho toàn bộ bài thiếu link báo (1 Chrome ấm, timeout 40s/bài, tìm thấy tự cào luôn)" style="background:rgba(14,165,233,.2);border-color:#0ea5e9;color:#7dd3fc;font-weight:600;">💬 Quét Cmt hàng loạt (${rfNoLink})</button>` : '')}
                 ${ttcRetryEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlTtcRetryAll" data-pljid="${esc(job.id)}" data-count="${ttcRetryEligible.length}" title="Xếp hàng đăng TTC Studio tuần tự cho toàn bộ bài lỗi/chưa có Link Chap 1 (dùng 1 phiên Chrome ấm, tự đăng nhập lại nếu đã lưu Email/MK)" style="background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:600;">${ttcRetryBtnLabel}</button>` : ''}
                 ${ttcBusyCount > 0 ? `<button type="button" class="btn-sm" disabled style="background:#6d28d9;border-color:#8b5cf6;color:#fff;opacity:0.85;">⏳ Đang đăng TTC (${ttcBusyCount})...</button>` : ''}
                 ${job.status === 'running' ? `<button type="button" class="btn-sm" id="btnPauseActive" style="background:rgba(217,119,6,.22);border-color:#f59e0b;color:#fde68a;font-weight:600;" title="Tạm dừng — tác vụ đang chạy dở sẽ xong gọn rồi chờ bạn bấm Tiếp tục">⏸ Tạm dừng</button>` : ''}
@@ -4934,7 +4975,16 @@
               </div>
             </div>
             <div style="font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;"><span>Tiến độ tổng Auto Pipeline</span><b style="color:#f59e0b;">${avgPct}%</b></div>
-            <div class="progress-bar" style="margin-bottom:12px;"><div class="progress-fill" style="width:${avgPct}%"></div></div>
+            <div class="progress-bar" style="margin-bottom:10px;"><div class="progress-fill" style="width:${avgPct}%"></div></div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:7px 9px;border-radius:9px;background:rgba(15,23,42,.6);border:1px solid var(--border);">
+              <span style="font-size:11px;color:var(--muted);font-weight:600;margin-right:2px;">Lọc bài:</span>
+              <button type="button" class="btn-sm" data-plrf="all" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'all' ? 'background:#4f46e5;border-color:#6366f1;color:#fff;' : ''}">Tất cả (${rfAll})</button>
+              <button type="button" class="btn-sm" data-plrf="pending_or_err" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'pending_or_err' ? 'background:#d97706;border-color:#f59e0b;color:#fff;' : (rfNotDone > 0 ? 'border-color:rgba(245,158,11,.5);color:#fbbf24;' : '')}">⚠ Chưa xong / Lỗi (${rfNotDone})</button>
+              <button type="button" class="btn-sm" data-plrf="no_link" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'no_link' ? 'background:#0284c7;border-color:#38bdf8;color:#fff;' : (rfNoLink > 0 ? 'border-color:rgba(56,189,248,.45);color:#7dd3fc;' : '')}">💬 Thiếu link (${rfNoLink})</button>
+              <button type="button" class="btn-sm" data-plrf="blocked" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'blocked' ? 'background:#ea580c;border-color:#fb923c;color:#fff;' : (rfBlocked > 0 ? 'border-color:rgba(251,146,60,.45);color:#fdba74;' : '')}">🛡 Bị chặn / Dán tay (${rfBlocked})</button>
+              <button type="button" class="btn-sm" data-plrf="ttc_err" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'ttc_err' ? 'background:#7c3aed;border-color:#a78bfa;color:#fff;' : (rfTtcErr > 0 ? 'border-color:rgba(167,139,250,.45);color:#c4b5fd;' : '')}">🚀 Lỗi / Thiếu TTC (${rfTtcErr})</button>
+              <button type="button" class="btn-sm" data-plrf="done" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'done' ? 'background:#059669;border-color:#10b981;color:#fff;' : ''}">✅ Đã xong đủ (${rfDone})</button>
+            </div>
             ${reelsHtml}
           </div>
         </div>
@@ -4964,6 +5014,42 @@
     }
 
     $('activeJobCard').addEventListener('click', async (e) => {
+      const rfBtn = e.target.closest('[data-plrf]');
+      if (rfBtn) {
+        plReelFilter = rfBtn.dataset.plrf;
+        renderActiveJobCard();
+        return;
+      }
+      const bulkCmtBtn = e.target.closest('#btnPlBulkCmt');
+      if (bulkCmtBtn) {
+        const jid = bulkCmtBtn.dataset.pljid;
+        const cnt = Number(bulkCmtBtn.dataset.count || 0);
+        if (!confirm(`Quét bình luận Facebook hàng loạt cho ${cnt} bài thiếu link báo?\n\n• Dùng 1 Chrome ẩn ấm, timeout 40s/bài.\n• Tìm thấy link sẽ tự động cào báo luôn.\n• Có thể bấm "✕ Dừng quét Cmt" bất cứ lúc nào.`)) return;
+        bulkCmtBtn.disabled = true; bulkCmtBtn.textContent = '⏳ Đang khởi động...';
+        try {
+          const res = await api(`/api/jobs/${encodeURIComponent(jid)}/bulk-scan-comments`, {
+            method: 'POST',
+            body: JSON.stringify({ autoScrape: true }),
+          });
+          toast(`💬 Đã bắt đầu quét Cmt hàng loạt cho ${res.count} bài!`);
+        } catch (err) {
+          toast(err.message, true);
+          bulkCmtBtn.disabled = false;
+        }
+        return;
+      }
+      const stopBulkCmtBtn = e.target.closest('#btnPlStopBulkCmt');
+      if (stopBulkCmtBtn) {
+        const jid = stopBulkCmtBtn.dataset.pljid;
+        stopBulkCmtBtn.disabled = true;
+        try {
+          await api(`/api/jobs/${encodeURIComponent(jid)}/stop-bulk-comments`, { method: 'POST' });
+          toast('⏹ Đã dừng quét Cmt hàng loạt!');
+        } catch (err) {
+          toast(err.message, true);
+        }
+        return;
+      }
       const flt = e.target.closest('[data-plflt]');
       if (flt) {
         plHistFilter = flt.dataset.plflt;

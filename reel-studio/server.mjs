@@ -3033,6 +3033,184 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, results });
     }
 
+    const activeBulkCmtJobs = globalThis.__rsBulkCmtJobs || (globalThis.__rsBulkCmtJobs = new Map());
+
+    const stopBulkCmtMatch = p.match(/^\/api\/jobs\/([^/]+)\/stop-bulk-comments$/);
+    if (req.method === 'POST' && stopBulkCmtMatch) {
+      const jobId = decodeURIComponent(stopBulkCmtMatch[1]);
+      const st = activeBulkCmtJobs.get(jobId);
+      if (st) st.cancelled = true;
+      const dropped = cancelPendingFbTasks('Đã dừng quét bình luận hàng loạt.');
+      activeBulkCmtJobs.delete(jobId);
+      const jobs = loadJobs();
+      const job = jobs.find((j) => j.id === jobId);
+      if (job) {
+        job.bulkCmtRunning = false;
+        saveJobs(jobs);
+        broadcast('job', job);
+      }
+      pushLog(`⏹ Đã dừng quét Cmt hàng loạt cho job ${jobId}${dropped ? ` (hủy ${dropped} bài đang chờ)` : ''}.`, 'warn', jobId);
+      return sendJson(res, 200, { ok: true, dropped });
+    }
+
+    const bulkCmtMatch = p.match(/^\/api\/jobs\/([^/]+)\/bulk-scan-comments$/);
+    if (req.method === 'POST' && bulkCmtMatch) {
+      const jobId = decodeURIComponent(bulkCmtMatch[1]);
+      if (activeBulkCmtJobs.has(jobId)) {
+        return sendJson(res, 409, { error: 'Job này đang quét Cmt hàng loạt rồi!' });
+      }
+      if (!getFbStatus().hasProfile) {
+        return sendJson(res, 400, { error: 'Chưa đăng nhập Facebook để đọc bình luận — vào tab Cài đặt → Đăng nhập Facebook (1 lần) trước.' });
+      }
+      const body = await readJsonBody(req);
+      const autoScrapeFound = body.autoScrape !== false;
+      const initJobs = loadJobs();
+      const initJob = initJobs.find((j) => j.id === jobId);
+      if (!initJob) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+
+      const targets = [];
+      for (let i = 0; i < (initJob.reels || []).length; i++) {
+        const r = initJob.reels[i];
+        if (!r || r.status !== 'downloaded') continue;
+        if (!/facebook\.com/i.test(String(r.url || ''))) continue;
+        const firstIt = (initJob.items || []).find((it) => it.reelUrl === r.url);
+        const curSrc = String(r.sourceUrl || firstIt?.sourceUrls?.[0] || '').trim();
+        if (/^https?:\/\//i.test(curSrc)) continue;
+        targets.push(i);
+      }
+      if (targets.length === 0) {
+        return sendJson(res, 400, { error: 'Không còn bài nào thiếu link báo cần quét Cmt!' });
+      }
+
+      const st = { cancelled: false };
+      activeBulkCmtJobs.set(jobId, st);
+      initJob.bulkCmtRunning = true;
+      saveJobs(initJobs);
+      broadcast('job', initJob);
+      pushLog(`💬 Bắt đầu quét Cmt hàng loạt cho ${targets.length} bài thiếu link (1 Chrome ấm, timeout 40s/bài)...`, 'info', jobId);
+
+      const updateOne = (idx, fn) => {
+        const fj = loadJobs();
+        const fjob = fj.find((x) => x.id === jobId);
+        if (!fjob || !fjob.reels || !fjob.reels[idx]) return null;
+        fn(fjob, fjob.reels[idx]);
+        saveJobs(fj);
+        broadcast('job', fjob);
+        return fjob;
+      };
+
+      void (async () => {
+        let foundCnt = 0;
+        let scrapedCnt = 0;
+        let missCnt = 0;
+        try {
+          for (let k = 0; k < targets.length; k++) {
+            if (st.cancelled) break;
+            const idx = targets[k];
+            const snapJob = loadJobs().find((x) => x.id === jobId);
+            const snapReel = snapJob?.reels?.[idx];
+            if (!snapJob || !snapReel) continue;
+            const alreadySrc = String(snapReel.sourceUrl || '').trim();
+            if (/^https?:\/\//i.test(alreadySrc)) continue;
+
+            updateOne(idx, (_j, r) => {
+              r.scrapeStatus = 'scraping';
+              r.scrapeError = `Đang quét Cmt (${k + 1}/${targets.length})...`;
+            });
+            try {
+              const cmt = await extractLinkFromReelComments({
+                reelUrl: snapReel.url,
+                pageAuthor: snapReel.meta?.uploader || '',
+                headless: true,
+                onLog: (m) => pushLog(m, 'info', `CMT#${idx + 1}`),
+              });
+              if (cmt.ok && cmt.sourceUrl) {
+                foundCnt++;
+                const maxCh = Math.max(1, Math.min(20, Number(snapJob.maxChapters || 20) || 20));
+                updateOne(idx, (j, r) => {
+                  r.sourceUrl = cmt.sourceUrl;
+                  r.sourceOrigin = cmt.authorMatched ? 'comment_author' : 'comment';
+                  r.scrapeStatus = autoScrapeFound ? 'scraping' : 'needs_manual';
+                  r.scrapeError = '';
+                  for (const it of (j.items || [])) {
+                    if (it.reelUrl === r.url) {
+                      it.sourceUrls = [cmt.sourceUrl];
+                      it.sourceOrigin = r.sourceOrigin;
+                    }
+                  }
+                });
+                if (autoScrapeFound && !st.cancelled) {
+                  try {
+                    const scDir = path.join(snapJob.jobOutDir || path.join(snapJob.outputDir || OUTPUTS_DIR, snapJob.id), 'scraped');
+                    const sc = await scrapeStoryUrl({
+                      url: cmt.sourceUrl,
+                      maxChapters: maxCh,
+                      outDir: scDir,
+                      slug: safeFileName(snapReel.meta?.id || `reel_${idx + 1}`),
+                      onLog: (m) => pushLog(m, 'info', `CÀO#${idx + 1}`),
+                    });
+                    scrapedCnt++;
+                    updateOne(idx, (j, r) => {
+                      r.scrapeStatus = 'done';
+                      r.scrapeError = '';
+                      r.scraped = {
+                        title: sc.title,
+                        chapterCount: sc.chapterCount,
+                        totalChars: sc.totalChars,
+                        jsonPath: sc.jsonPath,
+                        txtPath: sc.txtPath,
+                      };
+                      for (const it of (j.items || [])) {
+                        if (it.reelUrl === r.url) {
+                          it.scrapedTitle = sc.title;
+                          it.chapterCount = sc.chapterCount;
+                          it.scrapedJsonPath = sc.jsonPath;
+                          it.scrapedTxtPath = sc.txtPath;
+                        }
+                      }
+                    });
+                  } catch (scErr) {
+                    updateOne(idx, (_j, r) => {
+                      r.scrapeStatus = 'needs_manual';
+                      r.scrapeError = scErr?.message || String(scErr);
+                    });
+                  }
+                }
+              } else {
+                missCnt++;
+                updateOne(idx, (_j, r) => {
+                  r.scrapeStatus = 'needs_manual';
+                  r.scrapeError = `Đã quét ${cmt.articleCount || 0} bình luận nhưng chưa thấy link truyện/báo bên ngoài.`;
+                });
+              }
+            } catch (cmtErr) {
+              missCnt++;
+              updateOne(idx, (_j, r) => {
+                r.scrapeStatus = 'needs_manual';
+                r.scrapeError = cmtErr?.message || String(cmtErr);
+              });
+              if (cmtErr?.code === 'FB_AUTH_DEAD') {
+                pushLog(`⛔ Dừng quét Cmt hàng loạt vì phiên Facebook hết hạn/cần xác minh: ${cmtErr.message}`, 'warn', jobId);
+                break;
+              }
+            }
+          }
+        } finally {
+          activeBulkCmtJobs.delete(jobId);
+          const fj = loadJobs();
+          const fjob = fj.find((x) => x.id === jobId);
+          if (fjob) {
+            fjob.bulkCmtRunning = false;
+            saveJobs(fj);
+            broadcast('job', fjob);
+          }
+          pushLog(`✅ Hoàn tất quét Cmt hàng loạt (${targets.length} bài): tìm thấy ${foundCnt} link, cào xong ${scrapedCnt}, chưa thấy/lỗi ${missCnt}.`, 'success', jobId);
+        }
+      })();
+
+      return sendJson(res, 200, { ok: true, count: targets.length });
+    }
+
     const fbCmtMatch = p.match(/^\/api\/jobs\/([^/]+)\/reels\/(\d+)\/find-comment-link$/);
     if (req.method === 'POST' && fbCmtMatch) {
       const jobId = decodeURIComponent(fbCmtMatch[1]);
