@@ -1,18 +1,18 @@
 {
-    "version":  "1.9.3",
-    "note":  "Huy Job dung NGAY LAP TUC (<1s): ngat tuc thi yt-dlp, FFmpeg, Whisper, dong Chrome TTC va xoa sach hang doi TTC dang cho, khoa persistJob khong ghi de trang thai 'cancelled'.",
-    "files":  [
-                  "server.mjs",
-                  "downloader.mjs",
-                  "scraper.mjs",
-                  "renderer.mjs",
-                  "subtitles.mjs",
-                  "exporter.mjs",
-                  "ttc_publisher.mjs",
-                  "fb_comments.mjs",
-                  "fb_poster_bridge.mjs",
-                  "ui/index.html",
-                  "Start_ReelStudio.bat",
-                  "fb-reel-poster/post_reels.mjs"
-              ]
+  "version": "2.1.2",
+  "note": "Sua tan goc loi sap JavaScript heap out of memory (4.1 GB): (1) Them backpressure & gom nhip SSE broadcast('job') tranh nghen 30-50 MB/s voi job 400+ bai; (2) Gom nhip ghi jobs.json (2.5-3.5s/lan); (3) Tai su dung mang jobs trong RAM trong findReusableCompletedReel thay vi doc lai 5MB file 406 lan.",
+  "files": [
+    "server.mjs",
+    "downloader.mjs",
+    "scraper.mjs",
+    "renderer.mjs",
+    "subtitles.mjs",
+    "exporter.mjs",
+    "ttc_publisher.mjs",
+    "fb_comments.mjs",
+    "fb_poster_bridge.mjs",
+    "ui/index.html",
+    "Start_ReelStudio.bat",
+    "fb-reel-poster/post_reels.mjs"
+  ]
 }

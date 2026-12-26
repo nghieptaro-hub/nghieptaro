@@ -60,32 +60,121 @@ function extractMainContentHtml(html) {
   return body ? body[1] : html;
 }
 
+function extractChapterNumFromUrl(url) {
+  try {
+    const p = new URL(String(url || '')).pathname.toLowerCase();
+    const re = /(?:^|[\/\-_])(?:chapter|chuong|chap|part|phan)[\/\-_]?(\d+)(?=$|[\/\-_])/gi;
+    let last = null;
+    let m;
+    while ((m = re.exec(p)) !== null) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 1 && n <= 9999) last = n;
+    }
+    return last;
+  } catch {
+    return null;
+  }
+}
+
 function extractChapterLinks(html, baseUrl) {
   const found = [];
   const seen = new Set();
   let baseOrigin = '';
-  try { baseOrigin = new URL(baseUrl).origin; } catch { return found; }
+  let baseNorm = '';
+  let baseNum = null;
+  let baseWords = [];
+  try {
+    const bu = new URL(baseUrl);
+    baseOrigin = bu.origin;
+    bu.hash = '';
+    bu.search = '';
+    baseNorm = bu.href.replace(/\/+$/, '');
+    baseNum = extractChapterNumFromUrl(baseUrl);
+    baseWords = bu.pathname
+      .toLowerCase()
+      .replace(/(?:chapter|chuong|chap|part|phan)[\/\-_]?\d+/g, ' ')
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4 && !/^(blog|stories|story|news|article|post|this|that|with|from|into|have|been|were|when|what|your|their|about|after|before|then|front|over|back)$/.test(w));
+  } catch {
+    return found;
+  }
+
+  // Strip footer/aside/header so sidebar & related-story cards don't pollute chapter links
+  const scanHtml = String(html || '')
+    .replace(/<(aside|footer|header)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+  const normAbs = (u) => {
+    try {
+      const x = new URL(u);
+      x.hash = '';
+      x.search = '';
+      return x.href.replace(/\/+$/, '');
+    } catch {
+      return String(u || '').split('#')[0].replace(/\/+$/, '');
+    }
+  };
 
   const re = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m;
-  while ((m = re.exec(html)) !== null) {
+  while ((m = re.exec(scanHtml)) !== null) {
     const rawHref = decodeHtmlEntities(m[1]).trim();
     const label = stripTagsToText(m[2]).replace(/\n+/g, ' ').trim();
     if (!rawHref || /^(javascript:|mailto:|tel:)/i.test(rawHref)) continue;
     let abs = '';
     try { abs = new URL(rawHref, baseUrl).href; } catch { continue; }
     if (!abs.startsWith(baseOrigin)) continue;
-    if (seen.has(abs)) continue;
+    const absKey = normAbs(abs);
+    if (seen.has(absKey)) continue;
 
     // Detect chapter links by text ("Chapter 1", "Chương 2", "Ch. 3", "Part 2") or URL slug ("chapter-2", "chuong-2")
     const isChapLabel = /\b(chapter|chuong|chương|chap|part|phần)\s*\d+\b/i.test(label);
     const isChapUrl = /(chapter|chuong|chap|part)[-_/\s]*\d+/i.test(abs);
     if (isChapLabel || isChapUrl) {
-      seen.add(abs);
-      found.push({ title: label.slice(0, 100) || abs.split('/').filter(Boolean).pop(), url: abs });
+      const candNum = extractChapterNumFromUrl(abs);
+      // If the source page IS already Chapter 1/Part 1, reject OTHER unrelated Chapter 1/Part 1 links (e.g. sidebar related stories)!
+      if (baseNum === 1 && candNum === 1 && absKey !== baseNorm) continue;
+      seen.add(absKey);
+      found.push({
+        title: label.slice(0, 100) || abs.split('/').filter(Boolean).pop(),
+        url: abs,
+        absKey,
+        urlNum: candNum,
+      });
     }
   }
-  return found;
+
+  // Deduplicate by canonical chapter number (keep at most 1 URL per chapter number, preferring the best match to baseUrl!)
+  if (found.length >= 2) {
+    const wordScore = (u) => {
+      if (normAbs(u) === baseNorm) return 1000;
+      if (baseWords.length === 0) return 0;
+      const p = String(u || '').toLowerCase();
+      let hits = 0;
+      for (const w of baseWords) { if (p.includes(w)) hits++; }
+      return hits;
+    };
+    const byNum = new Map();
+    const noNum = [];
+    found.forEach((item, origIdx) => {
+      const entry = { item, origIdx, score: wordScore(item.url) };
+      if (item.urlNum !== null) {
+        const prev = byNum.get(item.urlNum);
+        if (!prev || entry.score > prev.score || (entry.score === prev.score && entry.origIdx < prev.origIdx)) {
+          byNum.set(item.urlNum, entry);
+        }
+      } else {
+        noNum.push(entry);
+      }
+    });
+    const combined = [...byNum.values(), ...noNum];
+    combined.sort((a, b) => {
+      const na = a.item.urlNum !== null ? a.item.urlNum : (90000 + a.origIdx);
+      const nb = b.item.urlNum !== null ? b.item.urlNum : (90000 + b.origIdx);
+      return na - nb || a.origIdx - b.origIdx;
+    });
+    return combined.map((x) => ({ title: x.item.title, url: x.item.url }));
+  }
+  return found.map((x) => ({ title: x.title, url: x.url }));
 }
 
 function detectNextPageUrl(html, baseUrl) {
@@ -240,10 +329,28 @@ export async function scrapeStoryUrl({
   const chapters = [];
 
   if (chapLinks.length >= 2) {
-    const queue = chapLinks.slice(0, hardCap);
+    const normU = (u) => {
+      try {
+        const x = new URL(String(u || ''));
+        x.hash = '';
+        x.search = '';
+        return x.href.replace(/\/+$/, '');
+      } catch {
+        return String(u || '').split('#')[0].split('?')[0].replace(/\/+$/, '');
+      }
+    };
+    const firstNorm = normU(first.finalUrl);
+    const hasFirstUrl = chapLinks.some((c) => normU(c.url) === firstNorm);
+    const hasChap1Link = chapLinks.some((c) => extractChapterNumFromUrl(c.url) === 1);
+    const orderedLinks = [...chapLinks];
+    // Always include the ORIGINAL landing article as Chapter 1 if the page only links Chapter 2..N!
+    if (!hasFirstUrl && !hasChap1Link && firstBody.length >= 150) {
+      orderedLinks.unshift({ title: storyTitle, url: first.finalUrl });
+    }
+    const queue = orderedLinks.slice(0, hardCap);
     const workers = Math.max(1, Math.min(8, Number(chapterConcurrency) || 6, queue.length));
-    const capNote = chapLinks.length > hardCap ? ` — tự giới hạn lấy tối đa ${hardCap} chương đầu` : '';
-    onLog(`Phát hiện ${chapLinks.length} chương${capNote} — cào song song ${workers} luồng (${queue.length} chương).`);
+    const capNote = orderedLinks.length > hardCap ? ` — tự giới hạn lấy tối đa ${hardCap} chương đầu` : '';
+    onLog(`Phát hiện ${orderedLinks.length} chương (gồm chương 1 từ bài gốc)${capNote} — cào song song ${workers} luồng (${queue.length} chương).`);
     const results = new Array(queue.length);
     let nextIdx = 0;
     let blockedErr = null;
@@ -252,7 +359,7 @@ export async function scrapeStoryUrl({
         const i = nextIdx++;
         if (i >= queue.length) break;
         const ch = queue[i];
-        if (ch.url === first.finalUrl) {
+        if (normU(ch.url) === firstNorm) {
           results[i] = { index: i + 1, title: ch.title, url: ch.url, content: firstBody };
           continue;
         }

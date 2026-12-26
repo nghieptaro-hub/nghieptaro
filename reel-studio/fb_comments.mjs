@@ -17,9 +17,75 @@ function findChromeExe() {
 }
 
 // FIFO mutex so fb-reader-profile is never opened twice concurrently
+// + warm reusable headless Chrome context + strict 40s per-task timeout so ONE hung FB Reel
+// can NEVER freeze an overnight 400-Reel batch again!
 let _fbChain = Promise.resolve();
 let _fbPending = 0;
 let _fbActive = false;
+const _fbWaiters = [];
+let _sharedFbCtx = null;
+let _sharedFbLaunchPromise = null;
+let _sharedFbIdleTimer = null;
+
+function clearFbIdleTimer() {
+  if (_sharedFbIdleTimer) {
+    clearTimeout(_sharedFbIdleTimer);
+    _sharedFbIdleTimer = null;
+  }
+}
+
+export async function closeSharedFbContext() {
+  clearFbIdleTimer();
+  const c = _sharedFbCtx;
+  _sharedFbCtx = null;
+  _sharedFbLaunchPromise = null;
+  if (c) {
+    await c.close().catch(() => {});
+  }
+}
+
+function scheduleFbIdleClose() {
+  clearFbIdleTimer();
+  if (_fbPending > 0 || _fbActive) return;
+  _sharedFbIdleTimer = setTimeout(() => {
+    if (!_fbActive && _fbPending === 0) {
+      closeSharedFbContext().catch(() => {});
+    }
+  }, 90000);
+}
+
+async function getOrLaunchSharedFbContext(headless = true) {
+  clearFbIdleTimer();
+  if (_sharedFbCtx) {
+    try {
+      _sharedFbCtx.pages();
+      return _sharedFbCtx;
+    } catch {
+      _sharedFbCtx = null;
+    }
+  }
+  if (_sharedFbLaunchPromise) return _sharedFbLaunchPromise;
+  _sharedFbLaunchPromise = (async () => {
+    fs.mkdirSync(FB_PROFILE_DIR, { recursive: true });
+    const exe = findChromeExe();
+    const ctx = await chromium.launchPersistentContext(FB_PROFILE_DIR, {
+      executablePath: exe,
+      headless,
+      viewport: { width: 1280, height: 900 },
+      args: ['--no-first-run', '--no-default-browser-check'],
+    });
+    ctx.on('close', () => {
+      if (_sharedFbCtx === ctx) _sharedFbCtx = null;
+    });
+    _sharedFbCtx = ctx;
+    return ctx;
+  })();
+  try {
+    return await _sharedFbLaunchPromise;
+  } finally {
+    _sharedFbLaunchPromise = null;
+  }
+}
 
 export function getFbQueueStatus() {
   return {
@@ -34,16 +100,42 @@ export function getFbStatus() {
   return { profileDir: FB_PROFILE_DIR, hasProfile, queue: getFbQueueStatus() };
 }
 
+export function cancelPendingFbTasks(reason = 'Đã hủy quét bình luận FB bởi người dùng.') {
+  const dropped = _fbWaiters.splice(0, _fbWaiters.length);
+  _fbPending = Math.max(0, _fbPending - dropped.length);
+  for (const w of dropped) {
+    w.cancelled = true;
+    try { w.reject(new Error(reason)); } catch {}
+  }
+  closeSharedFbContext().catch(() => {});
+  return dropped.length;
+}
+
 export async function enqueueFbTask(fn, onLog = () => {}) {
   _fbPending++;
   const waitingAhead = _fbPending - 1;
   if (waitingAhead > 0) {
     onLog(`⏳ Đang xếp hàng quét bình luận FB (vị trí #${waitingAhead + 1})...`);
   }
+  const waiter = { cancelled: false, reject: () => {} };
+  _fbWaiters.push(waiter);
   let release;
   const prev = _fbChain;
   _fbChain = new Promise((res) => { release = res; });
-  await prev;
+  try {
+    await new Promise((resolve, reject) => {
+      waiter.reject = reject;
+      prev.then(() => {
+        if (!waiter.cancelled) resolve();
+      });
+    });
+  } catch (err) {
+    release();
+    throw err;
+  } finally {
+    const idx = _fbWaiters.indexOf(waiter);
+    if (idx >= 0) _fbWaiters.splice(idx, 1);
+  }
   _fbActive = true;
   try {
     return await fn();
@@ -61,6 +153,7 @@ export async function openFbLogin({
   if (_fbActive || _fbPending > 0) {
     throw new Error('Tool đang quét bình luận Facebook — vui lòng chờ xong rồi mới mở cửa sổ đăng nhập.');
   }
+  await closeSharedFbContext();
   fs.mkdirSync(FB_PROFILE_DIR, { recursive: true });
   const exe = findChromeExe();
   onLog('Mở trình duyệt đăng nhập Facebook (1 nick dùng chung để đọc link dưới bình luận)...');
@@ -480,29 +573,32 @@ export async function extractLinkFromReelComments({
   }
 
   return enqueueFbTask(async () => {
-    const exe = findChromeExe();
-    let ctx = null;
-    try {
-      onLog(`💬 Đang mở ẩn bình luận Reel để lọc link chủ page: ${cleanUrl}`);
-      ctx = await chromium.launchPersistentContext(FB_PROFILE_DIR, {
-        executablePath: exe,
-        headless,
-        viewport: { width: 1280, height: 900 },
-        args: ['--no-first-run', '--no-default-browser-check'],
-      });
-      const page = ctx.pages()[0] || (await ctx.newPage());
-      page.setDefaultTimeout(25000);
+    const TASK_TIMEOUT_MS = 40000;
+    let timer = null;
+    let page = null;
+    let timedOut = false;
 
-      await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.waitForTimeout(2600);
+    const runWork = async () => {
+      onLog(`💬 Đang quét nhanh bình luận Reel để lọc link chủ page: ${cleanUrl}`);
+      const ctx = await getOrLaunchSharedFbContext(headless);
+      if (timedOut) return { ok: false, sourceUrl: '', allUrls: [], authorMatched: false, articleCount: 0 };
+      page = await ctx.newPage();
+      page.setDefaultTimeout(20000);
+
+      await page.goto(cleanUrl, { waitUntil: 'domcontentloaded', timeout: 22000 });
+      await page.waitForTimeout(2000);
 
       const curUrl = page.url();
       const loginCount = await page.locator('input[name="pass"], input[type="password"]').count().catch(() => 0);
       if (/\/checkpoint\/|two_step_verification|recover/i.test(curUrl)) {
-        throw new Error('Facebook đang yêu cầu xác minh/CAPTCHA trên nick đọc bình luận — vào tab Cài đặt → mở đăng nhập Facebook để xử lý trực tiếp.');
+        const err = new Error('Facebook đang yêu cầu xác minh/CAPTCHA trên nick đọc bình luận — vào tab Cài đặt → mở đăng nhập Facebook để xử lý trực tiếp.');
+        err.code = 'FB_AUTH_DEAD';
+        throw err;
       }
       if (/\/login/i.test(curUrl) || loginCount > 0) {
-        throw new Error('Phiên đăng nhập Facebook đã hết hạn — vào tab Cài đặt → bấm "🔐 Đăng nhập Facebook (1 lần)" lại.');
+        const err = new Error('Phiên đăng nhập Facebook đã hết hạn — vào tab Cài đặt → bấm "🔐 Đăng nhập Facebook (1 lần)" lại.');
+        err.code = 'FB_AUTH_DEAD';
+        throw err;
       }
 
       // Open comments drawer if comments aren't already visible
@@ -531,7 +627,7 @@ export async function extractLinkFromReelComments({
         }).catch(() => '');
         if (clicked) {
           onLog(`Đã mở khung bình luận (${clicked.slice(0, 40)}).`);
-          await page.waitForTimeout(2200);
+          await page.waitForTimeout(1800);
         }
       }
 
@@ -549,7 +645,7 @@ export async function extractLinkFromReelComments({
           return true;
         }).catch(() => false);
         if (switched) {
-          await page.waitForTimeout(600);
+          await page.waitForTimeout(500);
           const pickedAll = await page.evaluate(() => {
             const items = [...document.querySelectorAll('div[role="menuitem"], div[role="option"], div[role="button"]')];
             const opt = items.find((el) => /all comments|tất cả bình luận/i.test((el.textContent || '').trim()));
@@ -558,7 +654,7 @@ export async function extractLinkFromReelComments({
             return true;
           }).catch(() => false);
           if (pickedAll) {
-            await page.waitForTimeout(1800);
+            await page.waitForTimeout(1500);
             scan = await scanCommentsOnce(page, expectedNorm);
           }
         }
@@ -609,10 +705,25 @@ export async function extractLinkFromReelComments({
         authorMatched: false,
         articleCount: scan.articleCount,
       };
+    };
+
+    try {
+      return await Promise.race([
+        runWork(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            closeSharedFbContext().catch(() => {});
+            reject(new Error(`Quét bình luận FB quá ${Math.round(TASK_TIMEOUT_MS / 1000)}s — tự bỏ qua để không treo hàng chờ!`));
+          }, TASK_TIMEOUT_MS);
+        }),
+      ]);
     } finally {
-      if (ctx) {
-        await ctx.close().catch(() => {});
+      if (timer) clearTimeout(timer);
+      if (page && !page.isClosed()) {
+        await page.close().catch(() => {});
       }
+      scheduleFbIdleClose();
     }
   }, onLog);
 }
