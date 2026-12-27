@@ -1049,7 +1049,6 @@
         <button class="nav-btn active" data-tab="pipeline">⚡ Auto Pipeline</button>
         <button class="nav-btn" data-tab="presets">🎛 Preset Editor</button>
         <button class="nav-btn" data-tab="results">🗂 Kết quả &amp; Xuất file</button>
-        <button class="nav-btn" data-tab="poster">📢 Đăng FB (Poster)</button>
         <button class="nav-btn" data-tab="settings">⚙ Cài đặt</button>
       </nav>
 
@@ -1894,6 +1893,8 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn-green" id="btnExportXlsx">📥 Xuất Excel</button>
             <button class="btn-blue" id="btnExportBundle">📦 Xuất trọn gói thư mục</button>
+            <button type="button" id="btnExportPosterPack" title="Xuất danh sách video (chỉ trỏ đường dẫn .mp4, không copy nặng ổ cứng) sang Tool FB Reel Poster độc lập" style="border-color:#0ea5e9;color:#7dd3fc;">📤 Xuất sang Poster</button>
+            <button type="button" id="btnImportPosterReport" title="Đọc báo cáo đã đăng (posted-report.json) từ Tool FB Reel Poster để tự đánh dấu bài đã dùng" style="border-color:rgba(16,185,129,.5);color:#6ee7b7;">📥 Nhập báo cáo Poster</button>
             <button id="btnKcRescan" title="Quét lại các video đã hoàn tất đủ 3 bước (MP4 + cào báo + Link Chap 1) trong thư mục outputs" style="border-color:rgba(14,165,233,.5);color:#7dd3fc;">🔎 Quét lại từ outputs</button>
             <button id="btnKcRefresh">↻ Làm mới</button>
             <button id="btnKcAdd" style="background:#6d28d9;border-color:#7c3aed;color:#fff;">+ Thêm Content</button>
@@ -2259,189 +2260,6 @@
         </div>
       </section>
 
-      <!-- TAB: FB REEL POSTER & DISTRIBUTION -->
-      <section class="tab-panel" id="tab-poster">
-        <div class="topbar">
-          <div>
-            <h2>📢 Đăng FB — Tích hợp FB Reel Poster &amp; Phân phối Page / Video</h2>
-            <p>Dùng chung hồ sơ Chrome đã đăng nhập của <b>fb-reel-poster</b> (<code>nick1..nick5</code>) — ghép cặp video đã hoàn thành với Page &amp; chạy đăng song song.</p>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn-sm" id="btnFbPostRefresh">↻ Tải lại</button>
-            <button type="button" class="btn-sm" id="btnFbCheckSelectedVias" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Check VIA đã tích</button>
-            <button type="button" class="btn-green btn-sm" id="btnFbRunSheetsSelected" title="Chạy đăng song song trực tiếp từ link Google Sheet của các VIA đã tích">📄 Chạy Sheet (VIA tích)</button>
-            <button type="button" class="btn-sm" id="btnFbPostAddAcc" style="border-color:#6366f1;color:#c7d2fe;">+ Thêm VIA</button>
-            <button type="button" class="btn-red btn-sm" id="btnFbPostStopAll">■ Dừng tất cả</button>
-          </div>
-        </div>
-
-        <div id="fbPostMissingWarn" class="set-card" style="display:none;border-color:#ef4444;background:rgba(239,68,68,.08);color:#fecaca;">
-          Không tìm thấy thư mục <code>fb-reel-poster/post_reels.mjs</code> cạnh <code>reel-studio</code>. Hãy kiểm tra lại đường dẫn.
-        </div>
-
-        <!-- Card 1: VIA Accounts Grid -->
-        <div class="set-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-            <b style="font-size:14px;">1. Danh sách Nick / VIA Facebook (<span id="fbPostAccCount">0</span>)</b>
-            <span style="font-size:11.5px;color:var(--muted);">Tích chọn các VIA ở bước 2 để phân phối video đều qua nhiều nick cùng lúc</span>
-          </div>
-          <div id="fbPostAccGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;"></div>
-        </div>
-
-        <!-- Card 2: Page & Video Distribution Workbench (Per-VIA independent workspace!) -->
-        <div class="set-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-            <b style="font-size:14px;">2. Phân phối Page &amp; Video riêng cho từng VIA</b>
-            <span id="fbActiveViaBadge" class="badge b-run" style="font-size:11.5px;">Đang làm việc: —</span>
-          </div>
-          <div id="fbViaTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);"></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;" id="fbPostDistGrid">
-            <!-- Left: Pages -->
-            <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                <b style="font-size:12.5px;color:#38bdf8;">A. PAGE ĐÍCH CỦA <span id="fbColALabel">—</span></b>
-                <select id="fbPostPageAccSel" style="font-size:11.5px;padding:4px 8px;width:auto;min-width:110px;"></select>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-                <button type="button" class="btn-sm" id="btnFbImportSheetPages" style="border-color:#0ea5e9;color:#7dd3fc;">📥 Nạp Page từ Sheet</button>
-                <button type="button" class="btn-sm" id="btnFbImportViaPages" title="Quét ẩn danh sách toàn bộ Page mà VIA đang chọn quản lý trực tiếp trên Facebook (không cần Google Sheet)" style="border-color:#10b981;color:#6ee7b7;">👤 Nạp Page từ VIA</button>
-                <button type="button" class="btn-sm" id="btnFbPastePages">📋 Dán list Page</button>
-                <button type="button" class="btn-sm" id="btnFbPagesAll">✓ Hết (lọc)</button>
-                <button type="button" class="btn-sm" id="btnFbPagesNone">Bỏ (lọc)</button>
-                <button type="button" class="btn-sm" id="btnFbPagesDelChecked" title="Xóa khỏi danh sách các Page đang tích chọn" style="border-color:rgba(239,68,68,.45);color:#fca5a5;">🗑 Xóa đã tích</button>
-                <button type="button" class="btn-sm" id="btnFbPagesCleanDead" title="Xóa nhanh các Page Mất/Lỗi hoặc 0 view (sau khi đã Check Page)" style="border-color:rgba(245,158,11,.5);color:#fde68a;">🧹 Xóa Mất/0v</button>
-                <button type="button" class="btn-sm" id="btnFbBlockedList" title="Xem &amp; bỏ chặn các Page đã lọc bỏ (áp dụng chung cho cả VIA cũ lẫn VIA mới)" style="border-color:rgba(148,163,184,.45);color:#cbd5e1;">🚫 Chặn (<span id="fbBlockedCount">0</span>)</button>
-              </div>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;align-items:center;">
-                <select id="fbPostPageFilter" style="font-size:11px;padding:4px 6px;width:auto;">
-                  <option value="all">Tất cả Page</option>
-                  <option value="admin">✅ Chỉ Page Còn</option>
-                  <option value="hot">🔥 Reach ≥ 150</option>
-                  <option value="eligible">🕒 Đủ ≥ Xh (đăng được)</option>
-                  <option value="dead">❌ Page Mất / Lỗi / View</option>
-                  <option value="noview">📉 Page 0 view</option>
-                </select>
-                <select id="fbPostPageSort" style="font-size:11px;padding:4px 6px;width:auto;">
-                  <option value="sheet">Thứ tự Sheet</option>
-                  <option value="max">View cao ↓</option>
-                  <option value="avg">View TB ↓</option>
-                </select>
-                <input type="text" id="fbPostPageSearch" placeholder="Tìm tên Page..." style="font-size:11px;padding:4px 7px;flex:1;min-width:95px;" />
-              </div>
-              <div id="fbPostPagesMeta" style="font-size:11px;color:var(--muted);margin-bottom:6px;">0 Page được chọn</div>
-              <div style="overflow-x:auto;">
-                <div style="min-width:560px;">
-                  <div style="display:grid;grid-template-columns:minmax(135px,1fr) 90px 118px 52px 48px 46px 56px;gap:6px;padding:4px 7px;font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.3px;border-bottom:1px solid var(--border);margin-bottom:4px;">
-                    <span>Page</span>
-                    <span style="text-align:right;">3 bài gần</span>
-                    <span style="text-align:right;">Max View</span>
-                    <span style="text-align:right;">TB</span>
-                    <span style="text-align:right;">Cuối</span>
-                    <span style="text-align:center;">TT</span>
-                    <span style="text-align:center;">Video</span>
-                  </div>
-                  <div id="fbPostPagesList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Right: Ready Videos -->
-            <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                <b style="font-size:12.5px;color:#34d399;">B. VIDEO CHO <span id="fbColBLabel">—</span></b>
-                <select id="fbPostVidProj" style="font-size:11.5px;padding:4px 8px;width:auto;max-width:140px;"><option value="">Tất cả dự án</option></select>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
-                <select id="fbPostVidFilter" style="font-size:11.5px;padding:4px 8px;width:auto;">
-                  <option value="ready">Sẵn sàng đăng</option>
-                  <option value="used_via">🎯 Đã ghép / Đã đăng ở VIA này</option>
-                  <option value="checked_via">☑ Đang tích chọn cho VIA này</option>
-                  <option value="unused_all">✨ Chưa dùng ở VIA nào</option>
-                  <option value="unused_other">🔒 Chưa dùng ở VIA khác</option>
-                  <option value="unused_via">Chưa đăng ở VIA này</option>
-                  <option value="has_chap">Có Link Chap 1</option>
-                  <option value="all_video">Tất cả có video</option>
-                </select>
-                <input type="text" id="fbPostVidSearch" placeholder="Tìm tên/caption..." style="font-size:11.5px;padding:4px 8px;flex:1;min-width:90px;" />
-                <button type="button" class="btn-sm" id="btnFbVidsAll">✓ Hết</button>
-                <button type="button" class="btn-sm" id="btnFbVidsNone">Bỏ</button>
-              </div>
-              <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;margin-bottom:5px;cursor:pointer;user-select:none;">
-                <input type="checkbox" id="fbHideUsedOther" checked style="width:auto;margin:0;" />
-                <span>Tự ẩn video đã đăng / đang chờ ở VIA khác (tránh đăng trùng chéo VIA)</span>
-              </label>
-              <div id="fbPostVidsMeta" style="font-size:11px;color:var(--muted);margin-bottom:6px;">0 video được chọn</div>
-              <div id="fbPostVidsList" style="max-height:310px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
-            </div>
-          </div>
-
-          <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(99,102,241,.08);border:1px solid rgba(99,102,241,.35);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap;font-size:11.5px;">
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistPrioritizeChap" checked /> Ưu tiên Link Chap 1</label>
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistNoDup" checked /> Tránh trùng Page</label>
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistSpreadPreset" checked /> Chia khác Preset</label>
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistShuffle" /> Đảo ngẫu nhiên</label>
-              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fbDistWrap" /> Lặp vòng tròn</label>
-              <label style="display:flex;align-items:center;gap:4px;">Nghỉ: <input type="number" id="fbDistDelay" value="60" min="5" style="width:58px;padding:3px 6px;font-size:11.5px;" />s</label>
-              <label style="display:flex;align-items:center;gap:4px;">Cách: <input type="number" id="fbDistMinHrs" value="6" min="0" step="0.5" style="width:52px;padding:3px 6px;font-size:11.5px;" />h</label>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="btnFbAutoPair" style="background:linear-gradient(135deg,#6366f1,#4f46e5);border-color:#818cf8;color:#fff;font-weight:700;">⚡ Ghép cặp cho <span id="fbPairBtnVia">—</span></button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Card 3: Preview Assignments & Launch -->
-        <div class="set-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <b style="font-size:14px;">3. Bảng phân phối xem trước (<span id="fbPostAssignCount">0</span> dòng)</b>
-              <span id="fbPostAssignWarn" class="badge b-warn" style="display:none;font-size:10.5px;"></span>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn-sm" id="btnFbLoadPrevPairs" title="Nạp lại y nguyên các cặp Page ↔ Video + Caption + Link Chap 1 từ đợt chạy trước của VIA đang chọn" style="border-color:#38bdf8;color:#7dd3fc;">↺ Nạp cặp lần trước</button>
-              <button type="button" class="btn-sm" id="btnFbClearAssign">🧹 Xóa bảng</button>
-              <button type="button" class="btn-sm" id="btnFbSaveCsv">💾 Lưu CSV</button>
-              <button type="button" class="btn-sm" id="btnFbRunTest" style="border-color:#f59e0b;color:#fde68a;">🧪 Test 1 bài</button>
-              <button type="button" class="btn-sm" id="btnFbRunOneVia" style="border-color:#10b981;color:#6ee7b7;">▶ Chạy riêng <span id="fbRunOneViaLbl">—</span></button>
-              <button type="button" class="btn-green" id="btnFbRunNow">🚀 Chạy tất cả VIA (song song)</button>
-            </div>
-          </div>
-          <div id="fbAssignViewTabs" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
-          <div style="overflow-x:auto;max-height:320px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
-            <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-              <thead>
-                <tr style="background:rgba(30,41,59,.9);position:sticky;top:0;z-index:1;">
-                  <th style="padding:7px 8px;text-align:left;width:36px;">#</th>
-                  <th style="padding:7px 8px;text-align:left;width:82px;">VIA</th>
-                  <th style="padding:7px 8px;text-align:left;width:72px;">ID</th>
-                  <th style="padding:7px 8px;text-align:left;">Page URL</th>
-                  <th style="padding:7px 8px;text-align:left;">Video (.mp4)</th>
-                  <th style="padding:7px 8px;text-align:left;">Caption (Conten)</th>
-                  <th style="padding:7px 8px;text-align:left;">Link Chap 1</th>
-                  <th style="padding:7px 8px;text-align:left;width:118px;">Trạng thái</th>
-                  <th style="padding:7px 8px;text-align:left;width:130px;">Đăng gần nhất</th>
-                  <th style="padding:7px 8px;width:44px;"></th>
-                </tr>
-              </thead>
-              <tbody id="fbPostAssignBody">
-                <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px;">Chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Tự động ghép cặp</b>.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Card 4: Live Poster Log Console -->
-        <div class="set-card" style="margin-bottom:0;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <b style="font-size:13.5px;">📋 Nhật ký đăng FB trực tiếp</b>
-            <button type="button" class="btn-sm" id="btnFbClearLogs">Xóa log</button>
-          </div>
-          <div id="fbPostLogBox" style="background:#020617;border:1px solid var(--border);border-radius:8px;padding:10px;font-family:Consolas,monospace;font-size:11.5px;line-height:1.5;max-height:240px;overflow-y:auto;color:#cbd5e1;">
-            <div style="color:#64748b;">Chưa có log đăng FB nào.</div>
-          </div>
-        </div>
-      </section>
     </main>
   </div>
 
@@ -2487,179 +2305,6 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button type="button" class="btn-sm" id="btnCancelCloneModal">Hủy</button>
         <button type="button" class="btn-green" id="btnRunClonePresets">🚀 Render biến thể (0)</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- FB Poster Add/Edit Account Modal -->
-  <div class="modal-bg" id="fbAccModal">
-    <div class="modal" style="max-width:480px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <b id="fbAccModalTitle">Thêm / Sửa VIA Facebook</b>
-        <button type="button" class="btn-sm" id="btnCloseFbAccModal">Đóng</button>
-      </div>
-      <div class="field"><label class="lbl">Tên VIA (không dấu, ví dụ: nick1)</label><input type="text" id="fbaName" placeholder="nick6" /></div>
-      <div class="field"><label class="lbl">Link Google Sheet (để nạp Page &amp; Check Page)</label><input type="text" id="fbaSheet" placeholder="https://docs.google.com/spreadsheets/d/..." /></div>
-      <div class="field"><label class="lbl">Proxy (tùy chọn — bỏ trống nếu giữ nguyên hoặc không dùng)</label><input type="text" id="fbaProxy" placeholder="host:port:user:pass hoặc http://ip:port" /></div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;"><input type="checkbox" id="fbaClearProxy" /> Xóa proxy hiện tại</label>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <div class="field"><label class="lbl">Nghỉ giữa bài (giây)</label><input type="number" id="fbaDelay" value="60" min="5" /></div>
-        <div class="field"><label class="lbl">Cách tối thiểu (giờ)</label><input type="number" id="fbaMinHrs" value="6" min="0" step="0.5" /></div>
-      </div>
-      <div class="field"><label class="lbl">Tiền tố bình luận Link Chap</label><input type="text" id="fbaPrefix" value="NEXT PART :" /></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;">
-        <button type="button" class="btn-red btn-sm" id="btnDeleteFbAcc" style="display:none;">🗑 Xóa VIA</button>
-        <div style="display:flex;gap:8px;margin-left:auto;">
-          <button type="button" class="btn-green" id="btnSaveFbAcc">💾 Lưu VIA</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- FB Poster Sheet Progress Modal -->
-  <div class="modal-bg" id="fbProgModal">
-    <div class="modal" style="max-width:860px;width:96vw;max-height:84vh;display:flex;flex-direction:column;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <b id="fbProgTitle" style="font-size:15px;">📈 Tiến độ đăng Sheet</b>
-        <button type="button" class="btn-sm" id="btnCloseFbProgModal">Đóng</button>
-      </div>
-      <div id="fbProgSummary" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;"></div>
-      <div id="fbProgFilters" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-        <button type="button" class="btn-sm" data-fbprf="ALL">Tất cả</button>
-        <button type="button" class="btn-sm" data-fbprf="done">✅ Thành công</button>
-        <button type="button" class="btn-sm" data-fbprf="skipped">⚠ Bỏ qua</button>
-        <button type="button" class="btn-sm" data-fbprf="error">❌ Lỗi</button>
-      </div>
-      <div style="overflow:auto;flex:1;border:1px solid var(--border);border-radius:8px;">
-        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-          <thead>
-            <tr style="background:rgba(30,41,59,.95);position:sticky;top:0;">
-              <th style="padding:7px 9px;text-align:left;width:54px;">Dòng</th>
-              <th style="padding:7px 9px;text-align:left;width:110px;">Trạng thái</th>
-              <th style="padding:7px 9px;text-align:left;">Page URL</th>
-              <th style="padding:7px 9px;text-align:left;">Chi tiết / Lý do lỗi</th>
-              <th style="padding:7px 9px;text-align:left;width:130px;">Thời gian</th>
-            </tr>
-          </thead>
-          <tbody id="fbProgTbody"></tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <!-- FB Poster Page Check Report Modal -->
-  <div class="modal-bg" id="fbPcModal">
-    <div class="modal" style="max-width:1080px;width:96vw;max-height:88vh;display:flex;flex-direction:column;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-        <b id="fbPcTitle" style="font-size:15px;">📊 Báo cáo kiểm tra Page</b>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-sm" id="btnFbPcRecheck" style="border-color:#0ea5e9;color:#7dd3fc;">↻ Check lại</button>
-          <button type="button" class="btn-sm" id="btnCloseFbPcModal">Đóng</button>
-        </div>
-      </div>
-      <div id="fbPcSummary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px;"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <div id="fbPcFilters" style="display:flex;gap:5px;flex-wrap:wrap;">
-          <button type="button" class="btn-sm" data-fbpcf="ALL">Tất cả</button>
-          <button type="button" class="btn-sm" data-fbpcf="hot">🔥 Có reach (≥150)</button>
-          <button type="button" class="btn-sm" data-fbpcf="admin">✅ Quản lý được</button>
-          <button type="button" class="btn-sm" data-fbpcf="view_only">👀 Chỉ xem</button>
-          <button type="button" class="btn-sm" data-fbpcf="missing">❌ Mất / Lỗi</button>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <input type="text" id="fbPcSearch" placeholder="Tìm ID, tên Page, URL..." style="font-size:11.5px;padding:4px 8px;width:190px;" />
-          <select id="fbPcSort" style="font-size:11.5px;padding:4px 8px;width:auto;">
-            <option value="row">Theo thứ tự dòng</option>
-            <option value="max">View cao nhất ↓</option>
-            <option value="avg">View trung bình ↓</option>
-          </select>
-        </div>
-      </div>
-      <div style="overflow:auto;flex:1;border:1px solid var(--border);border-radius:8px;">
-        <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-          <thead>
-            <tr style="background:rgba(30,41,59,.95);position:sticky;top:0;z-index:1;">
-              <th style="padding:7px 9px;text-align:left;width:48px;">Dòng</th>
-              <th style="padding:7px 9px;text-align:left;width:120px;">Trạng thái</th>
-              <th style="padding:7px 9px;text-align:left;">Tên Page</th>
-              <th style="padding:7px 9px;text-align:left;">3 bài gần nhất</th>
-              <th style="padding:7px 9px;text-align:right;">Max View</th>
-              <th style="padding:7px 9px;text-align:right;">TB View</th>
-              <th style="padding:7px 9px;text-align:right;">Cách bài cuối</th>
-              <th style="padding:7px 9px;text-align:left;">Link Page</th>
-            </tr>
-          </thead>
-          <tbody id="fbPcTbody"></tbody>
-        </table>
-      </div>
-    </div>
-  </div>
-
-  <!-- FB Page Posted Videos & Real Reels Scanner Modal -->
-  <div class="modal-bg" id="fbPageVidModal">
-    <div class="modal" style="max-width:980px;width:96vw;max-height:88vh;display:flex;flex-direction:column;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-        <div style="min-width:0;">
-          <b id="fbPvTitle" style="font-size:15px;display:block;">📺 Video đã đăng của Page</b>
-          <div id="fbPvSub" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:680px;"></div>
-          <div id="fbPvStatsBar" style="display:none;margin-top:4px;font-size:11px;color:#cbd5e1;display:flex;gap:8px;flex-wrap:wrap;align-items:center;"></div>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-sm" id="btnFbPvScan" style="border-color:#0ea5e9;color:#7dd3fc;">🔎 Quét Reels trên Page</button>
-          <button type="button" class="btn-sm" id="btnCloseFbPvModal">Đóng</button>
-        </div>
-      </div>
-
-      <div style="overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
-        <!-- Section 1: Tool-posted history (1-click exact repost!) -->
-        <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-            <b style="font-size:13px;color:#34d399;">1. Video đã đăng / phân phối qua tool (<span id="fbPvHistCount">0</span>)</b>
-            <small style="color:var(--muted);">Bấm <b>🔁 Đăng lại</b> để giữ nguyên 100% Video + Caption + Link Chap 1</small>
-          </div>
-          <div id="fbPvHistList" style="display:flex;flex-direction:column;gap:8px;"></div>
-        </div>
-
-        <!-- Section 2: Live scanned Reels from Facebook Page -->
-        <div style="background:rgba(15,23,42,.55);border:1px solid var(--border);border-radius:10px;padding:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-            <b style="font-size:13px;color:#38bdf8;">2. Reels gần đây quét trực tiếp trên Page (<span id="fbPvScanCount">0</span>)</b>
-            <small id="fbPvScanMeta" style="color:var(--muted);">Bấm "🔎 Quét Reels trên Page" để xem lượt view thật.</small>
-          </div>
-          <div id="fbPvScanGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- FB Poster Global Blocked Pages Modal -->
-  <div class="modal-bg" id="fbBlockedModal">
-    <div class="modal" style="max-width:640px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-        <div>
-          <b style="font-size:14px;">🚫 Danh sách Page đã chặn toàn hệ thống (<span id="fbBlkModalCount">0</span>)</b>
-          <div style="font-size:11px;color:var(--muted);">Áp dụng chung cho <b>TẤT CẢ VIA</b> (kể cả khi bạn thay VIA mới — bấm Nạp Page từ Sheet cũng tự bỏ qua).</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn-sm" id="btnFbBlkClearAll" style="color:#fde68a;border-color:rgba(245,158,11,.5);">↺ Bỏ chặn hết</button>
-          <button type="button" class="btn-sm" id="btnCloseFbBlocked">Đóng</button>
-        </div>
-      </div>
-      <div id="fbBlockedBody" style="max-height:55vh;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>
-    </div>
-  </div>
-
-  <!-- FB Poster Paste Pages Modal -->
-  <div class="modal-bg" id="fbPastePagesModal">
-    <div class="modal" style="max-width:520px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <b>Dán danh sách Page cho <span id="fbPastePagesAccName"></span></b>
-        <button type="button" class="btn-sm" id="btnCloseFbPastePages">Đóng</button>
-      </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Mỗi dòng 1 link Page (hoặc định dạng <code>ID | https://facebook.com/...</code>).</div>
-      <textarea id="fbPastePagesText" rows="8" placeholder="https://www.facebook.com/page1&#10;P02 | https://www.facebook.com/page2"></textarea>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-        <button type="button" class="btn-green" id="btnSaveFbPastePages">💾 Lưu danh sách Page</button>
       </div>
     </div>
   </div>
@@ -2799,8 +2444,8 @@
     function switchTab(tab) {
       document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
-      if (tab === 'results') loadContents();
-      if (tab === 'poster') loadPosterTab();
+      if (tab === 'results') { contentsDirty = false; contentsAt = Date.now(); loadContents(); }
+      setTimeout(flushJobRender, 0);
       if (tab === 'settings') loadSystemInfo(false);
     }
     // Global interceptor: EVERY external http(s) link opens inside the isolated mini browser window on top!
@@ -4735,6 +4380,13 @@
       const err = job.items.filter((i) => i.status === 'error').length;
       const needManual = (job.reels || []).filter((r) => r.scrapeStatus === 'needs_manual' || r.scrapeStatus === 'await_review').length;
       const ttcBusyCount = (job.reels || []).filter((r) => r.ttcStatus === 'publishing' || r.ttcStatus === 'queued').length;
+      const bulkScrapeEligible = (job.reels || []).filter((r) => {
+        if (!r || r.status !== 'downloaded' || r.scrapeStatus === 'done' || r.scrapeStatus === 'scraping') return false;
+        const matching = (job.items || []).filter((it) => it.reelUrl === r.url);
+        const srcUrl = String(r.sourceUrl || matching[0]?.sourceUrls?.[0] || '').trim();
+        const isBlocked = /cloudflare|captcha|chặn bot/i.test(String(r.scrapeError || ''));
+        return /^https?:\/\//i.test(srcUrl) && !isBlocked;
+      });
       const ttcRetryEligible = (job.reels || []).filter((r) => {
         const matching = (job.items || []).filter((it) => it.reelUrl === r.url);
         const srcUrl = String(r.sourceUrl || matching[0]?.sourceUrls?.[0] || '').trim();
@@ -4807,7 +4459,16 @@
         if (flt === 'ttc_err') return r.scrapeStatus === 'done' && (!hasChap || r.ttcStatus === 'error');
         return true;
       };
-      const allReelsList = job.reels || [];
+      const deadReels = (job.reels || []).filter((r) => r.status === 'removed');
+      const deadHtml = deadReels.length === 0 ? '' : `
+        <details style="margin:0 0 10px;font-size:12px;color:var(--muted);">
+          <summary style="cursor:pointer;">Đã tự bỏ ${deadReels.length} link không tải được</summary>
+          <div style="padding:8px 0 0 14px;">
+            ${deadReels.map((r) => `<div style="margin-bottom:4px;"><a href="${esc(r.url)}" target="_blank" style="color:#60a5fa;">${esc(r.url)}</a></div>`).join('')}
+            <button type="button" class="btn-sm" data-plcopycap="${esc(deadReels.map((r) => r.url).join('\n'))}">Copy các link này</button>
+          </div>
+        </details>`;
+      const allReelsList = (job.reels || []).map((r, idx) => ({ r, idx })).filter(({ r }) => r.status !== 'removed').map(({ r, idx }) => { r._idx = idx; return r; });
       const rfAll = allReelsList.length;
       const rfNotDone = allReelsList.filter((r) => reelMatchesFilter(r, 'pending_or_err')).length;
       const rfNoLink = allReelsList.filter((r) => reelMatchesFilter(r, 'no_link')).length;
@@ -4817,7 +4478,7 @@
       const bulkCmtRunning = Boolean(job.bulkCmtRunning);
 
       const filteredReelEntries = allReelsList
-        .map((r, idx) => ({ r, idx }))
+        .map((r) => ({ r, idx: r._idx }))
         .filter(({ r }) => reelMatchesFilter(r, plReelFilter));
 
       const reelsHtml = filteredReelEntries.length === 0
@@ -4964,6 +4625,7 @@
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${bulkCmtRunning ? `<button type="button" class="btn-red btn-sm" id="btnPlStopBulkCmt" data-pljid="${esc(job.id)}" style="font-weight:600;">✕ Dừng quét Cmt</button>` : (rfNoLink > 0 ? `<button type="button" class="btn-sm" id="btnPlBulkCmt" data-pljid="${esc(job.id)}" data-count="${rfNoLink}" title="Quét bình luận Facebook hàng loạt cho toàn bộ bài thiếu link báo (1 Chrome ấm, timeout 40s/bài, tìm thấy tự cào luôn)" style="background:rgba(14,165,233,.2);border-color:#0ea5e9;color:#7dd3fc;font-weight:600;">💬 Quét Cmt hàng loạt (${rfNoLink})</button>` : '')}
+                ${bulkScrapeEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlBulkScrape" data-pljid="${esc(job.id)}" data-count="${bulkScrapeEligible.length}" title="Cào báo hàng loạt cho các bài đã có link (từ Cmt/dán tay) rồi tự động Render + Đăng TTC lấy Link Chap 1 (tự bỏ qua bài bị Cloudflare chặn)" style="background:#0891b2;border-color:#22d3ee;color:#fff;font-weight:600;">↻ Cào &amp; Đăng TTC (${bulkScrapeEligible.length})</button>` : ''}
                 ${ttcRetryEligible.length > 0 ? `<button type="button" class="btn-sm" id="btnPlTtcRetryAll" data-pljid="${esc(job.id)}" data-count="${ttcRetryEligible.length}" title="Xếp hàng đăng TTC Studio tuần tự cho toàn bộ bài lỗi/chưa có Link Chap 1 (dùng 1 phiên Chrome ấm, tự đăng nhập lại nếu đã lưu Email/MK)" style="background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:600;">${ttcRetryBtnLabel}</button>` : ''}
                 ${ttcBusyCount > 0 ? `<button type="button" class="btn-sm" disabled style="background:#6d28d9;border-color:#8b5cf6;color:#fff;opacity:0.85;">⏳ Đang đăng TTC (${ttcBusyCount})...</button>` : ''}
                 ${job.status === 'running' ? `<button type="button" class="btn-sm" id="btnPauseActive" style="background:rgba(217,119,6,.22);border-color:#f59e0b;color:#fde68a;font-weight:600;" title="Tạm dừng — tác vụ đang chạy dở sẽ xong gọn rồi chờ bạn bấm Tiếp tục">⏸ Tạm dừng</button>` : ''}
@@ -4985,6 +4647,7 @@
               <button type="button" class="btn-sm" data-plrf="ttc_err" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'ttc_err' ? 'background:#7c3aed;border-color:#a78bfa;color:#fff;' : (rfTtcErr > 0 ? 'border-color:rgba(167,139,250,.45);color:#c4b5fd;' : '')}">🚀 Lỗi / Thiếu TTC (${rfTtcErr})</button>
               <button type="button" class="btn-sm" data-plrf="done" style="padding:3px 8px;font-size:10.5px;${plReelFilter === 'done' ? 'background:#059669;border-color:#10b981;color:#fff;' : ''}">✅ Đã xong đủ (${rfDone})</button>
             </div>
+            ${deadHtml}
             ${reelsHtml}
           </div>
         </div>
@@ -5010,7 +4673,7 @@
         $('btnCancelActive').onclick = () => api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).then(() => toast('Đã gửi lệnh hủy job!'));
       }
       $('btnPlOpenDir').onclick = () => api('/api/open-folder', { method: 'POST', body: JSON.stringify({ path: job.jobOutDir || job.outputDir || settings.defaultOutputDir }) });
-      $('btnViewJobResults').onclick = () => { activeJobId = job.id; renderJobsTab(); switchTab('results'); };
+      $('btnViewJobResults').onclick = () => { activeJobId = job.id; switchTab('results'); };
     }
 
     $('activeJobCard').addEventListener('click', async (e) => {
@@ -5018,6 +4681,24 @@
       if (rfBtn) {
         plReelFilter = rfBtn.dataset.plrf;
         renderActiveJobCard();
+        return;
+      }
+      const bulkScrapeBtn = e.target.closest('#btnPlBulkScrape');
+      if (bulkScrapeBtn) {
+        const jid = bulkScrapeBtn.dataset.pljid;
+        const cnt = Number(bulkScrapeBtn.dataset.count || 0);
+        bulkScrapeBtn.disabled = true; bulkScrapeBtn.textContent = '⏳ Đang khởi chạy...';
+        try {
+          const maxCh = Math.max(1, Math.min(20, Number($('plMaxChapters')?.value || 20) || 20));
+          const res = await api(`/api/jobs/${encodeURIComponent(jid)}/bulk-scrape-ttc`, {
+            method: 'POST',
+            body: JSON.stringify({ autoPublishTtc: true, maxChapters: maxCh }),
+          });
+          toast(`↻ Đã bắt đầu cào & đăng TTC hàng loạt cho ${res.count} bài (tự render ngay khi cào xong)!`);
+        } catch (err) {
+          toast(err.message, true);
+          bulkScrapeBtn.disabled = false;
+        }
         return;
       }
       const bulkCmtBtn = e.target.closest('#btnPlBulkCmt');
@@ -6030,6 +5711,25 @@
         toast(`Đã xuất gói ${res.count} dòng (${res.copied} video) và mở thư mục!`);
       } catch (err) { toast(err.message, true); }
     });
+    if ($('btnExportPosterPack')) {
+      $('btnExportPosterPack').addEventListener('click', async () => {
+        const ids = kcSelected.size > 0 ? [...kcSelected] : getFilteredKcItems().filter((it) => it.hasVideo).map((it) => it.itemId);
+        if (ids.length === 0) return toast('Chưa có video nào để xuất sang Poster!', true);
+        try {
+          const res = await api('/api/exchange/export-pack', { method: 'POST', body: JSON.stringify({ itemIds: ids }) });
+          toast(`📤 Đã xuất ${res.count} video sang Poster (${res.filePath})!`);
+        } catch (err) { toast(err.message, true); }
+      });
+    }
+    if ($('btnImportPosterReport')) {
+      $('btnImportPosterReport').addEventListener('click', async () => {
+        try {
+          const res = await api('/api/exchange/import-report', { method: 'POST', body: '{}' });
+          await loadContents();
+          toast(`📥 Đã nhập ${res.totalRecords} bản ghi từ Poster (cập nhật ${res.updatedItems} content)!`);
+        } catch (err) { toast(err.message, true); }
+      });
+    }
 
     function renderJobsTab() { loadContents(); }
 
@@ -6501,6 +6201,41 @@
     $('btnClearLog').addEventListener('click', () => { logs = []; renderLogs(); });
 
     // SSE real-time stream
+    // Vẽ lại có điều độ: chỉ khi tab đang mở, tối đa ~1 lần/giây, không vẽ đè lúc đang gõ.
+    let jobCardDirty = false;
+    let contentsDirty = false;
+    let jobCardAt = 0;
+    let contentsAt = 0;
+    let jobRenderTimer = null;
+    const tabIsOpen = (id) => !document.hidden && $(id)?.classList.contains('active');
+    function flushJobRender() {
+      clearTimeout(jobRenderTimer);
+      jobRenderTimer = null;
+      const now = Date.now();
+      if (jobCardDirty && tabIsOpen('tab-pipeline')) {
+        const f = document.activeElement;
+        const typing = f && /^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName) && $('activeJobCard').contains(f);
+        if (!typing && now - jobCardAt >= 900) {
+          jobCardDirty = false;
+          renderActiveJobCard();
+          jobCardAt = Date.now();
+        }
+      }
+      if (contentsDirty && tabIsOpen('tab-results') && now - contentsAt >= 6000) {
+        contentsDirty = false;
+        contentsAt = now;
+        loadContents();
+      }
+      const waiting = (jobCardDirty && tabIsOpen('tab-pipeline')) || (contentsDirty && tabIsOpen('tab-results'));
+      if (waiting) jobRenderTimer = setTimeout(flushJobRender, 400);
+    }
+    function scheduleJobRender() {
+      jobCardDirty = true;
+      contentsDirty = true;
+      if (!jobRenderTimer) jobRenderTimer = setTimeout(flushJobRender, 60);
+    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) flushJobRender(); });
+
     const es = new EventSource('/api/events');
     es.addEventListener('init', (ev) => {
       const d = JSON.parse(ev.data);
@@ -6524,7 +6259,8 @@
       renderPresetList();
       if (presets[0]) fillPresetForm(presets.find((x) => x.id === editingPresetId) || presets[0]);
       renderActiveJobCard();
-      renderJobsTab();
+      contentsDirty = true;
+      flushJobRender();
       api('/api/projects').then((list) => {
         if (Array.isArray(list)) {
           kcProjects = list;
@@ -6551,11 +6287,25 @@
       const idx = jobs.findIndex((x) => x.id === j.id);
       if (idx >= 0) jobs[idx] = j;
       else jobs.unshift(j);
-      renderActiveJobCard();
-      renderJobsTab();
-      if (j.skipDownloadAndScrape && (j.status === 'done' || j.status === 'partial') && $('tab-results')?.classList.contains('active')) {
-        loadContents();
+      scheduleJobRender();
+    });
+    // Server chỉ gửi đúng các trường vừa đổi, không gửi lại cả job.
+    es.addEventListener('job_patch', (ev) => {
+      const p = JSON.parse(ev.data);
+      const j = jobs.find((x) => x.id === p.id);
+      if (!j) {
+        api('/api/jobs').then((list) => { jobs = list; scheduleJobRender(); }).catch(() => {});
+        return;
       }
+      const put = (obj, set, del) => { Object.assign(obj, set); (del || []).forEach((k) => delete obj[k]); };
+      if (p.head) put(j, p.head[0], p.head[1]);
+      for (const name of ['reels', 'items']) {
+        if (!p[name]) continue;
+        const rows = Array.isArray(j[name]) ? j[name] : (j[name] = []);
+        rows.length = Math.min(rows.length, p[name].n);
+        for (const [i, set, del] of p[name].rows) put(rows[i] || (rows[i] = {}), set, del);
+      }
+      scheduleJobRender();
     });
     es.addEventListener('auto_updated', (ev) => {
       const u = JSON.parse(ev.data || '{}');
@@ -6572,36 +6322,13 @@
       if (Array.isArray(payload.jobs)) {
         jobs = payload.jobs;
         if (plActiveJobId && !jobs.some((x) => x.id === plActiveJobId)) plActiveJobId = null;
-        renderActiveJobCard();
-        renderJobsTab();
+        scheduleJobRender();
       }
     });
     es.addEventListener('log', (ev) => {
       logs.push(JSON.parse(ev.data));
       if (logs.length > 500) logs.shift();
       renderLogs();
-    });
-    es.addEventListener('fb_log', (ev) => {
-      const entry = JSON.parse(ev.data);
-      fbPostLogs.push(entry);
-      if (fbPostLogs.length > 500) fbPostLogs.shift();
-      // Extract live progress hint like "bài 3/10" or "dòng 5" from post_reels.mjs logs
-      if (entry?.name && entry?.text) {
-        const mp = String(entry.text).match(/(?:bài|dòng|row)\s*#?(\d+(?:\s*\/\s*\d+)?)/i);
-        if (mp) {
-          fbLiveProgress[entry.name] = mp[0].replace(/\s+/g, ' ');
-          renderFbPostAccounts();
-        }
-        if (/đăng thành công|đã đăng|lỗi tại dòng|bỏ qua dòng|hoàn tất/i.test(entry.text)) {
-          refreshFbDispatchStatusesSoon();
-        }
-      }
-      renderFbPostLogs();
-    });
-    es.addEventListener('fb_status', (ev) => {
-      fbPostAccounts = JSON.parse(ev.data) || [];
-      renderFbPostAccounts();
-      refreshFbDispatchStatusesSoon();
     });
     es.addEventListener('auth_status', (ev) => {
       const st = JSON.parse(ev.data || '{}');
@@ -6623,1768 +6350,6 @@
       if (typeof loadSystemInfo === 'function') loadSystemInfo(false);
     });
 
-    // ================= INTEGRATED FB REEL POSTER JS (PER-VIA WORKSPACES) =================
-    const FB_ASSIGN_LS_KEY = 'reelStudio_fbAssignments_v1';
-    const FB_PERVIA_LS_KEY = 'reelStudio_fbPerVia_v1';
-    let fbPostAccounts = [];
-    let fbPostLogs = [];
-    let fbLiveProgress = {}; // accName -> "dòng 5"
-    let fbPostedCountByItem = {}; // itemId -> count of unique Pages posted
-    let fbPostedKeysByPage = {}; // normPageUrl -> [itemId/videoPath]
-    let fbPostedViasByItem = {}; // itemId -> { nick1: 2, nick2: 1 }
-    let fbPostPagesByAcc = {}; // accName -> [{id,pageUrl,status,maxViews,avgViews,lastPostHoursAgo}]
-    let fbCheckedAccs = new Set();
-    let fbCheckedPages = new Set(); // `${accName}||${pageUrl}`
-    let fbAllVideos = [];
-    let fbAssignments = [];
-    let fbCurrentPageAcc = '';
-    let fbAssignViewMode = 'current'; // 'current' | 'all'
-    let fbAssignStatusFilter = 'all'; // 'all' | 'done' | 'pending' | 'issue'
-    let fbDispatchByAccPage = {};
-    let fbLastSuccessByPage = {};
-    let _fbDispRefreshTimer = null;
-    function normFbPageKeyUi(u) {
-      const s = String(u || '').trim().toLowerCase();
-      if (!s) return '';
-      try {
-        const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
-        if (/profile\.php/i.test(parsed.pathname)) {
-          const id = parsed.searchParams.get('id');
-          if (id) return `id:${id.replace(/\D/g, '')}`;
-        }
-        const host = parsed.hostname.replace(/^(www\.|m\.|web\.|mbasic\.)/i, '');
-        const p = parsed.pathname.replace(/\/+$/, '');
-        return `${host}${p}`;
-      } catch {
-        return s.replace(/\/+$/, '');
-      }
-    }
-    function fmtLastPostedUi(iso) {
-      if (!iso) return '—';
-      const ts = Date.parse(iso);
-      if (!ts) return '—';
-      const d = new Date(ts);
-      const pad = (n) => String(n).padStart(2, '0');
-      const stamp = `${pad(d.getHours())}:${pad(d.getMinutes())} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
-      const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
-      let ago = '';
-      if (diffMin < 1) ago = 'vừa xong';
-      else if (diffMin < 60) ago = `${diffMin}p trước`;
-      else if (diffMin < 24 * 60) ago = `${(diffMin / 60).toFixed(1).replace(/\.0$/, '')}h trước`;
-      else ago = `${Math.floor(diffMin / 1440)} ngày trước`;
-      return `${stamp} · ${ago}`;
-    }
-    function getAssignRowDispatch(a) {
-      const pKey = normFbPageKeyUi(a?.pageUrl);
-      const accKey = String(a?.account || '').trim().toLowerCase();
-      const accRec = pKey ? fbDispatchByAccPage[`${accKey}|${pKey}`] : null;
-      const globalLast = pKey ? fbLastSuccessByPage[pKey] : null;
-      return {
-        status: accRec?.latestStatus || '',
-        latestAt: accRec?.latestAt || '',
-        lastSuccessAt: accRec?.lastSuccessAt || globalLast?.at || '',
-        lastSuccessAcc: accRec?.lastSuccessAt ? a.account : (globalLast?.account || ''),
-        reason: accRec?.reason || '',
-        source: accRec?.source || globalLast?.source || '',
-      };
-    }
-    function refreshFbDispatchStatusesSoon() {
-      if (_fbDispRefreshTimer) return;
-      _fbDispRefreshTimer = setTimeout(async () => {
-        _fbDispRefreshTimer = null;
-        try {
-          const d = await api('/api/poster/dispatch-statuses');
-          fbDispatchByAccPage = d.dispatchStatusByAccPage || {};
-          fbLastSuccessByPage = d.lastSuccessByPage || {};
-          renderFbAssignments();
-        } catch {}
-      }, 900);
-    }
-    let fbPerVia = {}; // accName -> { checkedVids: [], pageFilter, pageSort, pageSearch, vidProj, vidFilter, vidSearch, delay, minHrs }
-
-    try {
-      const savedAss = JSON.parse(localStorage.getItem(FB_ASSIGN_LS_KEY) || '[]');
-      if (Array.isArray(savedAss)) fbAssignments = savedAss;
-    } catch {}
-    try {
-      const savedPv = JSON.parse(localStorage.getItem(FB_PERVIA_LS_KEY) || '{}');
-      if (savedPv && typeof savedPv === 'object') fbPerVia = savedPv;
-    } catch {}
-    function persistFbAssignments() {
-      try { localStorage.setItem(FB_ASSIGN_LS_KEY, JSON.stringify(fbAssignments)); } catch {}
-    }
-    function persistFbPerVia() {
-      try { localStorage.setItem(FB_PERVIA_LS_KEY, JSON.stringify(fbPerVia)); } catch {}
-    }
-    function getViaState(name) {
-      const key = name || fbCurrentPageAcc || '_default';
-      if (!fbPerVia[key]) {
-        const acc = fbPostAccounts.find((a) => a.name === key);
-        fbPerVia[key] = {
-          checkedVids: [],
-          pageFilter: 'all',
-          pageSort: 'sheet',
-          pageSearch: '',
-          vidProj: '',
-          vidFilter: 'ready',
-          vidSearch: '',
-          delay: acc ? acc.delaySeconds : 60,
-          minHrs: acc ? acc.minHoursBetweenPosts : 6,
-        };
-      }
-      if (!Array.isArray(fbPerVia[key].checkedVids)) fbPerVia[key].checkedVids = [];
-      return fbPerVia[key];
-    }
-    function syncInputsFromVia(name) {
-      const st = getViaState(name);
-      if ($('fbPostPageFilter')) $('fbPostPageFilter').value = st.pageFilter || 'all';
-      if ($('fbPostPageSort')) $('fbPostPageSort').value = st.pageSort || 'sheet';
-      if ($('fbPostPageSearch')) $('fbPostPageSearch').value = st.pageSearch || '';
-      if ($('fbPostVidProj')) $('fbPostVidProj').value = st.vidProj || '';
-      if ($('fbPostVidFilter')) $('fbPostVidFilter').value = st.vidFilter || 'ready';
-      if ($('fbPostVidSearch')) $('fbPostVidSearch').value = st.vidSearch || '';
-      if ($('fbDistDelay')) $('fbDistDelay').value = st.delay ?? 60;
-      if ($('fbDistMinHrs')) $('fbDistMinHrs').value = st.minHrs ?? 6;
-      if ($('fbActiveViaBadge')) $('fbActiveViaBadge').textContent = name ? `Đang làm việc: ${name}` : 'Đang làm việc: —';
-      if ($('fbColALabel')) $('fbColALabel').textContent = name || '—';
-      if ($('fbColBLabel')) $('fbColBLabel').textContent = name || '—';
-      if ($('fbPairBtnVia')) $('fbPairBtnVia').textContent = name || '—';
-      if ($('fbRunOneViaLbl')) $('fbRunOneViaLbl').textContent = name || '—';
-    }
-    function saveInputsToVia(name) {
-      const st = getViaState(name);
-      if ($('fbPostPageFilter')) st.pageFilter = $('fbPostPageFilter').value;
-      if ($('fbPostPageSort')) st.pageSort = $('fbPostPageSort').value;
-      if ($('fbPostPageSearch')) st.pageSearch = $('fbPostPageSearch').value;
-      if ($('fbPostVidProj')) st.vidProj = $('fbPostVidProj').value;
-      if ($('fbPostVidFilter')) st.vidFilter = $('fbPostVidFilter').value;
-      if ($('fbPostVidSearch')) st.vidSearch = $('fbPostVidSearch').value;
-      if ($('fbDistDelay')) st.delay = Number($('fbDistDelay').value || 60);
-      if ($('fbDistMinHrs')) st.minHrs = Number($('fbDistMinHrs').value || 6);
-      persistFbPerVia();
-    }
-    async function switchActiveVia(name) {
-      if (!name) return;
-      fbCurrentPageAcc = name;
-      syncInputsFromVia(name);
-      renderFbPostAccounts();
-      renderFbViaTabs();
-      if (!fbPostPagesByAcc[name]) await loadFbPagesForAcc(name, false);
-      renderFbPostPages();
-      renderFbPostVideos();
-      renderFbAssignments();
-    }
-    function renderFbViaTabs() {
-      const box = $('fbViaTabs');
-      if (!box) return;
-      box.innerHTML = fbPostAccounts.map((a) => {
-        const active = a.name === fbCurrentPageAcc;
-        const pgCnt = a.savedPagesCount || 0;
-        const qCnt = fbAssignments.filter((r) => r.account === a.name).length;
-        return `<button type="button" class="btn-sm" data-fbviatab="${esc(a.name)}" style="padding:5px 11px;font-size:12px;${active ? 'background:#4f46e5;border-color:#818cf8;color:#fff;font-weight:700;' : 'border-color:var(--border);color:#cbd5e1;'}">${a.running ? '🟢 ' : ''}${esc(a.name)} <small style="opacity:.8;">(${pgCnt}P · ${qCnt} bài)</small></button>`;
-      }).join('');
-    }
-    function normFbPageUrl(u) {
-      return String(u || '').trim().toLowerCase().replace(/\/+$/, '');
-    }
-    function getFbMinHours() {
-      const n = Number($('fbDistMinHrs')?.value);
-      return Number.isFinite(n) && n >= 0 ? n : 6;
-    }
-    function findFbPageMeta(account, pageUrl) {
-      const pk = normFbPageUrl(pageUrl);
-      const list = fbPostPagesByAcc[account] || [];
-      return list.find((p) => normFbPageUrl(p.pageUrl) === pk) || null;
-    }
-
-    async function loadPosterTab() {
-      try {
-        const [accRes, cRes] = await Promise.all([
-          api('/api/poster/accounts'),
-          api('/api/contents'),
-        ]);
-        $('fbPostMissingWarn').style.display = accRes.available ? 'none' : 'block';
-        fbPostAccounts = accRes.accounts || [];
-        fbPostLogs = accRes.logs || [];
-        fbPostedCountByItem = accRes.postedCountByItem || {};
-        fbPostedKeysByPage = accRes.postedKeysByPage || {};
-        fbPostedViasByItem = accRes.postedViasByItem || {};
-        fbDispatchByAccPage = accRes.dispatchStatusByAccPage || {};
-        fbLastSuccessByPage = accRes.lastSuccessByPage || {};
-        if ($('fbBlockedCount')) $('fbBlockedCount').textContent = accRes.blockedPagesCount ?? 0;
-        if (fbCheckedAccs.size === 0 && fbPostAccounts.length > 0) {
-          const firstReady = fbPostAccounts.find((a) => a.hasProfile) || fbPostAccounts[0];
-          fbCheckedAccs.add(firstReady.name);
-        }
-        if (!fbCurrentPageAcc || !fbPostAccounts.some((a) => a.name === fbCurrentPageAcc)) {
-          fbCurrentPageAcc = (fbPostAccounts[0] && fbPostAccounts[0].name) || '';
-        }
-        fbAllVideos = (cRes.items || []).filter((it) => it.hasVideo && it.outputPath);
-        const projSel = $('fbPostVidProj');
-        const projs = [...new Set(fbAllVideos.map((x) => x.project).filter(Boolean))];
-        projSel.innerHTML = `<option value="">Tất cả dự án</option>` + projs.map((pr) => `<option value="${esc(pr)}">${esc(pr)}</option>`).join('');
-
-        syncInputsFromVia(fbCurrentPageAcc);
-        renderFbPostAccounts();
-        renderFbViaTabs();
-        renderFbPostLogs();
-        renderFbPostVideos();
-        // Load saved pages for all accounts in parallel
-        await Promise.all(fbPostAccounts.map((a) => loadFbPagesForAcc(a.name, false)));
-        renderFbPostPages();
-        renderFbAssignments();
-      } catch (err) {
-        toast(`Lỗi tải FB Poster: ${err.message}`, true);
-      }
-    }
-
-    async function loadFbPagesForAcc(name, doRender = true) {
-      if (!name) return;
-      try {
-        const res = await api(`/api/poster/accounts/${encodeURIComponent(name)}/pages`);
-        const pages = res.pages || [];
-        fbPostPagesByAcc[name] = pages;
-        if (doRender) renderFbPostPages();
-      } catch {}
-    }
-
-    function renderFbPostAccounts() {
-      $('fbPostAccCount').textContent = fbPostAccounts.length;
-      const sel = $('fbPostPageAccSel');
-      sel.innerHTML = fbPostAccounts.map((a) => `<option value="${esc(a.name)}" ${a.name === fbCurrentPageAcc ? 'selected' : ''}>${esc(a.name)} (${a.savedPagesCount || 0} Page)</option>`).join('');
-
-      $('fbPostAccGrid').innerHTML = fbPostAccounts.map((a) => {
-        const pc = a.pageCheckSummary;
-        const pcText = pc ? `Còn: ${pc.admin ?? 0} · 🔥 Reach: ${pc.hot ?? 0} · Mất/Lỗi: ${(pc.missing ?? 0) + (pc.error ?? 0)}` : '';
-        const pcBtnLabel = pc ? `📊 ${pc.admin ?? 0}✅ / ${(pc.missing ?? 0) + (pc.error ?? 0)}❌` : '📊 Báo cáo';
-        const sp = a.sheetProgress || { total: 0, done: 0, skipped: 0, error: 0 };
-        const spText = sp.total > 0
-          ? `<div data-fbact="progress" data-fbname="${esc(a.name)}" title="Nguồn: ${sp.source === 'batch' ? 'Batch phân phối gần nhất' : 'Google Sheet'} — Bấm để xem chi tiết từng dòng thành công / bỏ qua / lỗi" style="margin-top:4px;padding:3px 6px;border-radius:6px;background:rgba(15,23,42,.85);border:1px solid ${sp.error > 0 ? 'rgba(239,68,68,.45)' : 'rgba(16,185,129,.35)'};font-size:10.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:4px;">
-               <span>Đã chạy: <b style="color:#f8fafc;">${sp.total}</b></span>
-               <span><b style="color:#34d399;">${sp.done}✅</b> · <b style="color:#fbbf24;">${sp.skipped}⚠</b> · <b style="color:#f87171;">${sp.error}❌</b></span>
-             </div>`
-          : '';
-        const prog = a.running && fbLiveProgress[a.name] ? ` · ${fbLiveProgress[a.name]}` : '';
-        const isActiveVia = a.name === fbCurrentPageAcc;
-        return `
-          <div data-fbselectvia="${esc(a.name)}" style="cursor:pointer;background:${isActiveVia ? 'rgba(79,70,229,.14)' : 'rgba(15,23,42,.65)'};border:1px solid ${a.running ? '#10b981' : (isActiveVia ? '#818cf8' : (fbCheckedAccs.has(a.name) ? '#6366f1' : 'var(--border)'))};border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:7px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;font-size:13px;">
-                <input type="checkbox" data-fbaccchk="${esc(a.name)}" ${fbCheckedAccs.has(a.name) ? 'checked' : ''} />
-                ${esc(a.name)}
-              </label>
-              <span class="badge ${a.running ? 'b-run' : (a.hasProfile ? 'b-ok' : 'b-warn')}">${a.running ? `Đang chạy${prog}` : (a.hasProfile ? 'Chrome OK' : 'Chưa login')}</span>
-            </div>
-            <div style="font-size:11px;color:var(--muted);line-height:1.45;min-height:32px;">
-              Page: <b style="color:#e2e8f0;">${a.savedPagesCount || 0}</b> · Nghỉ ${a.delaySeconds}s · Cách ${a.minHoursBetweenPosts}h
-              ${a.proxyMasked ? `<br/>Proxy: <span style="color:#7dd3fc;">${esc(a.proxyMasked)}</span>` : ''}
-              ${pcText ? `<br/><span style="color:#cbd5e1;">${esc(pcText)}</span>` : ''}
-              ${spText}
-            </div>
-            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
-              <button type="button" class="btn-sm" data-fbact="login" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔐 Login</button>
-              <button type="button" class="btn-sm" data-fbact="extensions" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🧩 Ext</button>
-              <button type="button" class="btn-sm" data-fbact="edit" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">✏️ Sửa</button>
-              <button type="button" class="btn-sm" data-fbact="check-pages" data-fbname="${esc(a.name)}" style="padding:3px 4px;font-size:10.5px;">🔎 Check</button>
-            </div>
-            <div style="display:flex;gap:4px;">
-              <button type="button" class="btn-green btn-sm" data-fbact="run-sheet" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="${a.hasSheet ? 'Chạy đăng trực tiếp từ Google Sheet đã lưu (tự bỏ qua bài đã đăng)' : 'Chưa điền link Google Sheet — bấm Sửa để dán'}" style="flex:1;padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">📄 Chạy Sheet</button>
-              <button type="button" class="btn-sm" data-fbact="test-sheet" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Test đăng 1 bài từ Sheet" style="padding:4px 6px;font-size:10.5px;border-color:#f59e0b;color:#fde68a;opacity:${a.hasSheet ? '1' : '.45'};">🧪</button>
-              <button type="button" class="btn-sm" data-fbact="dry-run" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Kiểm tra dữ liệu Sheet (không đăng)" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">👁</button>
-              <button type="button" class="btn-sm" data-fbact="retry-skipped" data-fbname="${esc(a.name)}" ${a.hasSheet ? '' : 'disabled'} title="Thử lại các dòng đã bỏ qua" style="padding:4px 6px;font-size:10.5px;opacity:${a.hasSheet ? '1' : '.45'};">↻</button>
-              <button type="button" class="btn-sm" data-fbact="reset-state" data-fbname="${esc(a.name)}" ${(a.hasSheet || a.lastBatch || (a.sheetProgress?.total || 0) > 0) ? '' : 'disabled'} title="Reset tiến độ chạy (cả Sheet &amp; Batch) về 0 — giữ nguyên cặp video &amp; lịch sử đăng" style="padding:4px 6px;font-size:10.5px;color:#fca5a5;opacity:${(a.hasSheet || a.lastBatch || (a.sheetProgress?.total || 0) > 0) ? '1' : '.45'};">↺</button>
-            </div>
-            <div style="display:flex;gap:4px;">
-              <button type="button" class="btn-sm" data-fbact="report" data-fbname="${esc(a.name)}" style="flex:1;padding:3px 7px;font-size:10.5px;border-color:#0ea5e9;color:#7dd3fc;">${esc(pcBtnLabel)}</button>
-              <button type="button" class="btn-sm" data-fbact="open-chrome" data-fbname="${esc(a.name)}" title="Mở chính profile này bằng Chrome thường (KHÔNG gắn Playwright/automation) để dùng Meofb hoặc quản lý Page bình thường — nhớ đóng trước khi bấm Chạy đăng bài!" style="padding:3px 7px;font-size:10.5px;border-color:rgba(56,189,248,.55);color:#bae6fd;">🌐 Mở</button>
-              ${a.lastBatch ? `<button type="button" class="btn-sm" data-fbact="resume-batch" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;" title="Chạy tiếp batch phân phối gần nhất">▶ Tiếp</button>` : ''}
-              <button type="button" class="btn-sm" data-fbact="wipe-data" data-fbname="${esc(a.name)}" title="Xóa sạch toàn bộ dữ liệu VIA này (Chrome profile, cookies, Page, Báo cáo, Tiến độ Sheet, lịch sử đăng) để đăng nhập nick mới sạch sẽ từ đầu" style="padding:3px 7px;font-size:10.5px;border-color:rgba(239,68,68,.5);color:#fca5a5;">🧹 Xóa</button>
-              ${a.running ? `<button type="button" class="btn-red btn-sm" data-fbact="stop" data-fbname="${esc(a.name)}" style="padding:3px 8px;font-size:10.5px;">■ Dừng</button>` : ''}
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function getFilteredFbPages() {
-      const name = fbCurrentPageAcc;
-      const all = fbPostPagesByAcc[name] || [];
-      const flt = $('fbPostPageFilter')?.value || 'all';
-      const sortBy = $('fbPostPageSort')?.value || 'sheet';
-      const q = ($('fbPostPageSearch')?.value || '').trim().toLowerCase();
-      const minHrs = getFbMinHours();
-
-      let list = all.filter((pg) => {
-        if (flt === 'admin' && pg.status !== 'admin') return false;
-        if (flt === 'hot' && (pg.maxViews || 0) < 150) return false;
-        if (flt === 'eligible') {
-          if (pg.status === 'missing' || pg.status === 'error' || pg.status === 'view_only') return false;
-          if (Number.isFinite(pg.lastPostHoursAgo) && pg.lastPostHoursAgo < minHrs) return false;
-        }
-        if (flt === 'dead' && pg.status !== 'missing' && pg.status !== 'error' && pg.status !== 'view_only') return false;
-        if (flt === 'noview' && (pg.maxViews || 0) > 0) return false;
-        if (q) {
-          const hay = `${pg.id || ''} ${pg.pageName || ''} ${pg.pageUrl || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-      if (sortBy === 'max') list = [...list].sort((a, b) => (b.maxViews || 0) - (a.maxViews || 0));
-      else if (sortBy === 'avg') list = [...list].sort((a, b) => (b.avgViews || 0) - (a.avgViews || 0));
-      return list;
-    }
-
-    function fmtFbAgeShort(h) {
-      if (h === null || h === undefined || !Number.isFinite(h)) return '';
-      return h < 1 ? `${Math.max(1, Math.round(h * 60))}p` : (h < 48 ? `${h.toFixed(1).replace(/\.0$/, '')}h` : `${Math.round(h / 24)}d`);
-    }
-
-    function renderFbPostPages() {
-      const name = fbCurrentPageAcc;
-      const allPages = fbPostPagesByAcc[name] || [];
-      const pages = getFilteredFbPages();
-      const minHrs = getFbMinHours();
-      let totalSelectedAll = 0;
-      for (const k of fbCheckedPages) {
-        const [acc] = k.split('||');
-        if (fbCheckedAccs.has(acc)) totalSelectedAll++;
-      }
-      $('fbPostPagesMeta').textContent = `Hiển thị ${pages.length}/${allPages.length} Page (${name || '-'}) · Tổng đã chọn qua các VIA tích: ${totalSelectedAll} Page`;
-      if (pages.length === 0) {
-        $('fbPostPagesList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">${allPages.length === 0 ? 'Chưa có Page nào — bấm <b>📥 Nạp Page từ Sheet</b> hoặc <b>📋 Dán list Page</b>.' : 'Không có Page phù hợp bộ lọc.'}</div>`;
-        return;
-      }
-      $('fbPostPagesList').innerHTML = pages.map((pg, i) => {
-        const key = `${name}||${pg.pageUrl}`;
-        const stBadge = pg.status === 'admin' ? '<span class="badge b-ok" style="font-size:9.5px;flex-shrink:0;">Còn</span>'
-          : pg.status === 'missing' ? '<span class="badge b-err" style="font-size:9.5px;flex-shrink:0;">Mất</span>'
-          : pg.status === 'view_only' ? '<span class="badge b-warn" style="font-size:9.5px;flex-shrink:0;">View</span>'
-          : pg.status === 'error' ? '<span class="badge b-err" style="font-size:9.5px;flex-shrink:0;">Lỗi</span>'
-          : '';
-        const viewTxt = pg.maxViews > 0 ? fmtFbViews(pg.maxViews) : '—';
-        const avgTxt = pg.avgViews !== null && pg.avgViews !== undefined && pg.avgViews > 0 ? fmtFbViews(pg.avgViews) : '—';
-        const recentTxt = Array.isArray(pg.recentLabels) && pg.recentLabels.length > 0 ? pg.recentLabels.join(' · ') : '—';
-        const reachBadge = (pg.maxViews >= 10000 || (pg.avgViews || 0) >= 5000)
-          ? '<span class="badge b-err" style="font-size:9px;padding:1px 4px;">🔥🔥 Nổ</span>'
-          : ((pg.maxViews >= 1000 || (pg.avgViews || 0) >= 500)
-            ? '<span class="badge b-warn" style="font-size:9px;padding:1px 4px;">🔥 Lên</span>'
-            : (pg.maxViews >= 150
-              ? '<span class="badge b-run" style="font-size:9px;padding:1px 4px;">⚡ Reach</span>'
-              : ''));
-        const ageTxt = fmtFbAgeShort(pg.lastPostHoursAgo);
-        const ageTooSoon = ageTxt && pg.lastPostHoursAgo < minHrs;
-        const shortUrl = String(pg.pageUrl || '').replace(/^https?:\/\/(www\.)?facebook\.com\//i, '');
-        return `
-          <div style="display:grid;grid-template-columns:minmax(135px,1fr) 90px 118px 52px 48px 46px 56px;align-items:center;gap:6px;font-size:11px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);${ageTooSoon ? 'border-left:2px solid #f59e0b;' : ''}">
-            <label style="display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer;" title="${esc(pg.pageUrl)}">
-              <input type="checkbox" data-fbpgchk="${esc(key)}" ${fbCheckedPages.has(key) ? 'checked' : ''} style="flex-shrink:0;" />
-              <div style="min-width:0;flex:1;line-height:1.25;">
-                <div style="color:#e2e8f0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(pg.id || '')}">${esc(pg.pageName || pg.id || (i + 1))}</div>
-                <div style="color:#64748b;font-size:9.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortUrl)}</div>
-              </div>
-            </label>
-            <div style="text-align:right;color:#cbd5e1;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="3 bài gần nhất: ${esc(recentTxt)}">${esc(recentTxt)}</div>
-            <div style="text-align:right;white-space:nowrap;display:flex;align-items:center;justify-content:flex-end;gap:4px;" title="Max View: ${esc(viewTxt)}">
-              <b style="color:${pg.maxViews >= 150 ? '#fbbf24' : '#e2e8f0'};">${esc(viewTxt)}</b>${reachBadge}
-            </div>
-            <div style="text-align:right;color:#cbd5e1;font-size:10.5px;white-space:nowrap;" title="TB View">${esc(avgTxt)}</div>
-            <div style="text-align:right;color:${ageTooSoon ? '#fb923c' : (ageTxt ? '#34d399' : '#64748b')};font-size:10.5px;white-space:nowrap;" title="Cách bài cuối">${esc(ageTxt || '—')}</div>
-            <div style="text-align:center;">${stBadge || '<span style="color:#64748b;">—</span>'}</div>
-            <div style="display:flex;align-items:center;justify-content:center;gap:4px;">
-              <button type="button" class="btn-sm" data-fbpgvids="${esc(pg.pageUrl)}" data-fbpgacc="${esc(name)}" data-fbpgname="${esc(pg.pageName || pg.id || '')}" title="Xem video đã đăng &amp; quét Reels của Page này" style="padding:2px 5px;font-size:10.5px;border-color:rgba(14,165,233,.45);color:#7dd3fc;">📺</button>
-              <button type="button" class="btn-sm" data-fbpgdel="${esc(pg.pageUrl)}" data-fbpgacc="${esc(name)}" data-fbpgname="${esc(pg.pageName || pg.id || '')}" title="Xóa Page này khỏi danh sách chọn đăng của ${esc(name)}" style="padding:2px 5px;font-size:10.5px;border-color:rgba(239,68,68,.4);color:#fca5a5;">🗑</button>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function getVideoViaUsage(v) {
-      const posted = fbPostedViasByItem[v.itemId] || {};
-      const queued = {};
-      for (const r of fbAssignments) {
-        if (r.itemId === v.itemId || (v.outputPath && r.videoPath === v.outputPath)) {
-          queued[r.account] = (queued[r.account] || 0) + 1;
-        }
-      }
-      return { posted, queued };
-    }
-
-    const FB_HIDE_OTHER_LS_KEY = 'reelStudio_fbHideUsedOther_v1';
-    function isHideUsedOtherOn() {
-      const el = $('fbHideUsedOther');
-      if (el) return el.checked;
-      try { const v = localStorage.getItem(FB_HIDE_OTHER_LS_KEY); return v === null ? true : v === '1'; } catch { return true; }
-    }
-    try {
-      const savedHide = localStorage.getItem(FB_HIDE_OTHER_LS_KEY);
-      if (savedHide !== null && $('fbHideUsedOther')) $('fbHideUsedOther').checked = savedHide === '1';
-    } catch {}
-    function isVideoUsedOnOtherVia(v, currentVia) {
-      const { posted, queued } = getVideoViaUsage(v);
-      const cur = String(currentVia || '');
-      const usedOtherPosted = Object.keys(posted).some((acc) => acc && acc !== cur && posted[acc] > 0);
-      const usedOtherQueued = Object.keys(queued).some((acc) => acc && acc !== cur && queued[acc] > 0);
-      return usedOtherPosted || usedOtherQueued;
-    }
-    function isVideoUsedAnywhere(v) {
-      const { posted, queued } = getVideoViaUsage(v);
-      return Object.keys(posted).some((acc) => posted[acc] > 0) || Object.keys(queued).some((acc) => queued[acc] > 0);
-    }
-
-    function getFilteredFbVideos(metaOut = null) {
-      const flt = $('fbPostVidFilter').value;
-      const proj = $('fbPostVidProj').value;
-      const q = ($('fbPostVidSearch').value || '').trim().toLowerCase();
-      const hideOther = isHideUsedOtherOn();
-      const checkedSet = new Set((getViaState(fbCurrentPageAcc).checkedVids) || []);
-      let hiddenOtherCount = 0;
-      const out = fbAllVideos.filter((v) => {
-        if (proj && v.project !== proj) return false;
-        if (flt === 'ready' && v.contentStatus !== 'ready') return false;
-        if (flt === 'has_chap' && !String(v.chapUrl || '').trim()) return false;
-        if (flt === 'used_via') {
-          const { posted, queued } = getVideoViaUsage(v);
-          if (!(posted[fbCurrentPageAcc] > 0 || queued[fbCurrentPageAcc] > 0)) return false;
-        }
-        if (flt === 'checked_via' && !checkedSet.has(v.itemId)) return false;
-        if (flt === 'unused_all' && isVideoUsedAnywhere(v)) return false;
-        if (flt === 'unused_other' && isVideoUsedOnOtherVia(v, fbCurrentPageAcc)) return false;
-        if (flt === 'unused_via') {
-          const { posted, queued } = getVideoViaUsage(v);
-          if (posted[fbCurrentPageAcc] || queued[fbCurrentPageAcc]) return false;
-        }
-        if (hideOther && flt !== 'unused_other' && flt !== 'unused_all' && flt !== 'used_via' && isVideoUsedOnOtherVia(v, fbCurrentPageAcc)) {
-          hiddenOtherCount++;
-          return false;
-        }
-        if (q && !`${v.title || ''} ${v.cleanCaption || ''} ${v.presetName || ''}`.toLowerCase().includes(q)) return false;
-        return true;
-      });
-      if (metaOut) metaOut.hiddenOtherCount = hiddenOtherCount;
-      return out;
-    }
-
-    function renderFbPostVideos() {
-      const st = getViaState(fbCurrentPageAcc);
-      const checkedSet = new Set(st.checkedVids || []);
-      const meta = { hiddenOtherCount: 0 };
-      const list = getFilteredFbVideos(meta);
-      const selCount = list.filter((v) => checkedSet.has(v.itemId)).length;
-      const hideNote = meta.hiddenOtherCount > 0 ? ` · đã ẩn ${meta.hiddenOtherCount} bài dùng ở VIA khác` : '';
-      $('fbPostVidsMeta').textContent = `Hiển thị ${list.length} video${hideNote} · Đã chọn cho ${fbCurrentPageAcc || '—'}: ${selCount} video`;
-      if (list.length === 0) {
-        $('fbPostVidsList').innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Không có video phù hợp bộ lọc.</div>`;
-        return;
-      }
-      $('fbPostVidsList').innerHTML = list.map((v) => {
-        const hasChap = Boolean(String(v.chapUrl || '').trim());
-        const { posted, queued } = getVideoViaUsage(v);
-        const postedEntries = Object.entries(posted);
-        const queuedEntries = Object.entries(queued);
-        const usedByMe = Boolean(posted[fbCurrentPageAcc] || queued[fbCurrentPageAcc]);
-        const viaBadges = [
-          ...postedEntries.map(([nick, cnt]) => `<span class="badge ${nick === fbCurrentPageAcc ? 'b-err' : 'b-run'}" style="font-size:9.5px;padding:1px 5px;" title="Đã đăng lên ${cnt} Page của ${esc(nick)}">✓ ${esc(nick)} (${cnt}P)</span>`),
-          ...queuedEntries.map(([nick, cnt]) => `<span class="badge b-warn" style="font-size:9.5px;padding:1px 5px;" title="Đang xếp hàng ${cnt} bài trong bảng phân phối của ${esc(nick)}">⏳ ${esc(nick)} (${cnt})</span>`),
-        ].join(' ');
-        return `
-          <label style="display:flex;align-items:center;gap:8px;font-size:11.5px;padding:5px 7px;border-radius:6px;background:rgba(30,41,59,.5);${usedByMe ? 'border-left:2px solid #f59e0b;' : ''}cursor:pointer;">
-            <input type="checkbox" data-fbvidchk="${esc(v.itemId)}" ${checkedSet.has(v.itemId) ? 'checked' : ''} />
-            ${v.thumbUrl ? `<img src="${esc(v.thumbUrl)}" loading="lazy" style="width:28px;height:44px;object-fit:cover;border-radius:4px;flex-shrink:0;background:#020617;" onerror="this.style.display='none';" />` : ''}
-            <div style="min-width:0;flex:1;">
-              <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#e2e8f0;">${esc(v.title || v.presetName || 'Video')}</div>
-              <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(v.presetName || '')}</div>
-              ${viaBadges ? `<div style="display:flex;gap:3px;flex-wrap:wrap;margin-top:3px;">${viaBadges}</div>` : ''}
-            </div>
-            ${hasChap ? '<span class="badge b-ok" style="font-size:9.5px;flex-shrink:0;">Chap 1</span>' : '<span class="badge b-idle" style="font-size:9.5px;flex-shrink:0;">Chưa Chap</span>'}
-          </label>
-        `;
-      }).join('');
-    }
-
-    function renderFbAssignments() {
-      persistFbAssignments();
-      renderFbViaTabs();
-      renderFbPostVideos();
-      const scopedRows = fbAssignments
-        .map((a, idx) => ({ a, idx, disp: getAssignRowDispatch(a) }))
-        .filter(({ a }) => fbAssignViewMode === 'all' || a.account === fbCurrentPageAcc);
-      const cntDone = scopedRows.filter((x) => x.disp.status === 'done').length;
-      const cntIssue = scopedRows.filter((x) => x.disp.status === 'error' || x.disp.status === 'skipped').length;
-      const cntPending = scopedRows.length - cntDone - cntIssue;
-
-      const viewTabs = $('fbAssignViewTabs');
-      if (viewTabs) {
-        const curCnt = fbAssignments.filter((r) => r.account === fbCurrentPageAcc).length;
-        const sfBtn = (key, label, activeColor) => `<button type="button" class="btn-sm" data-fbasf="${key}" style="padding:3px 8px;font-size:11px;${fbAssignStatusFilter === key ? `background:${activeColor};border-color:${activeColor};color:#fff;` : ''}">${label}</button>`;
-        viewTabs.innerHTML = [
-          `<button type="button" class="btn-sm" data-fbavtab="current" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'current' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Chỉ ${esc(fbCurrentPageAcc || '—')} (${curCnt})</button>`,
-          `<button type="button" class="btn-sm" data-fbavtab="all" style="padding:3px 9px;font-size:11px;${fbAssignViewMode === 'all' ? 'background:#4f46e5;border-color:#818cf8;color:#fff;' : ''}">Tất cả VIA (${fbAssignments.length})</button>`,
-          `<span style="width:1px;background:var(--border);margin:0 4px;"></span>`,
-          sfBtn('all', `Tất cả (${scopedRows.length})`, '#475569'),
-          sfBtn('done', `✅ Đã đăng thành công (${cntDone})`, '#059669'),
-          sfBtn('pending', `⏳ Chưa đăng (${cntPending})`, '#2563eb'),
-          sfBtn('issue', `⚠ Lỗi / Bỏ qua (${cntIssue})`, '#d97706'),
-          cntIssue > 0 ? `<button type="button" class="btn-sm" data-fbretryissue="1" title="Chỉ xuất CSV &amp; chạy lại đúng ${cntIssue} bài Lỗi / Bỏ qua đang lọc (${esc(fbAssignViewMode === 'all' ? 'Tất cả VIA' : fbCurrentPageAcc)})" style="padding:3px 9px;font-size:11px;background:rgba(217,119,6,.22);border-color:#f59e0b;color:#fde68a;font-weight:600;">↻ Chạy lại Lỗi/Bỏ qua (${cntIssue})</button>` : '',
-          `<button type="button" class="btn-sm" data-fbadisprefresh="1" title="Làm mới trạng thái &amp; giờ đăng mới nhất từ file state" style="padding:3px 8px;font-size:11px;margin-left:auto;border-color:rgba(14,165,233,.45);color:#7dd3fc;">↻ Cập nhật trạng thái</button>`,
-        ].join('');
-      }
-      const rows = scopedRows.filter(({ disp }) => {
-        if (fbAssignStatusFilter === 'done') return disp.status === 'done';
-        if (fbAssignStatusFilter === 'issue') return disp.status === 'error' || disp.status === 'skipped';
-        if (fbAssignStatusFilter === 'pending') return disp.status !== 'done' && disp.status !== 'error' && disp.status !== 'skipped';
-        return true;
-      });
-
-      $('fbPostAssignCount').textContent = rows.length;
-      const tb = $('fbPostAssignBody');
-      const warnBadge = $('fbPostAssignWarn');
-      if (rows.length === 0) {
-        if (warnBadge) warnBadge.style.display = 'none';
-        const emptyMsg = scopedRows.length > 0
-          ? `Không có dòng nào khớp bộ lọc trạng thái đang chọn.`
-          : `Chưa có dòng phân phối cho <b>${esc(fbAssignViewMode === 'all' ? 'VIA nào' : fbCurrentPageAcc)}</b> — chọn Page &amp; Video ở bước 2 rồi bấm <b>⚡ Ghép cặp cho ${esc(fbCurrentPageAcc)}</b>.`;
-        tb.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:18px;">${emptyMsg}</td></tr>`;
-        return;
-      }
-      const minHrs = getFbMinHours();
-      let warnNoChap = 0;
-      let warnSoon = 0;
-      tb.innerHTML = rows.map(({ a, idx, disp }, seq) => {
-        const meta = findFbPageMeta(a.account, a.pageUrl);
-        const tooSoon = meta && Number.isFinite(meta.lastPostHoursAgo) && meta.lastPostHoursAgo < minHrs;
-        const noChap = !String(a.chapUrl || '').trim();
-        if (noChap) warnNoChap++;
-        if (tooSoon) warnSoon++;
-        const rowBg = disp.status === 'done'
-          ? 'background:rgba(16,185,129,.07);'
-          : (tooSoon ? 'background:rgba(245,158,11,.08);' : '');
-        const stBadge = disp.status === 'done'
-          ? `<span class="badge b-ok" style="font-size:10px;white-space:nowrap;" title="Nguồn: ${esc(disp.source === 'sheet' ? 'Google Sheet' : 'Phân phối')}">✅ Đã đăng</span>`
-          : (disp.status === 'error'
-            ? `<span class="badge b-err" style="font-size:10px;white-space:nowrap;" title="${esc(disp.reason || 'Lỗi khi đăng')}">❌ Lỗi</span>`
-            : (disp.status === 'skipped'
-              ? `<span class="badge b-warn" style="font-size:10px;white-space:nowrap;" title="${esc(disp.reason || 'Đã bỏ qua')}">⏭ Bỏ qua</span>`
-              : `<span class="badge b-idle" style="font-size:10px;white-space:nowrap;">⏳ Chưa đăng</span>`));
-        const lastTxt = disp.lastSuccessAt
-          ? `<div style="font-size:10.5px;color:#6ee7b7;white-space:nowrap;" title="${esc(new Date(disp.lastSuccessAt).toLocaleString('vi-VN'))}${disp.lastSuccessAcc ? ` (${esc(disp.lastSuccessAcc)})` : ''}">${esc(fmtLastPostedUi(disp.lastSuccessAt))}</div>${disp.lastSuccessAcc && disp.lastSuccessAcc !== a.account ? `<div style="font-size:9.5px;color:var(--muted);">qua ${esc(disp.lastSuccessAcc)}</div>` : ''}`
-          : `<span style="color:#64748b;">—</span>`;
-        return `
-          <tr style="border-top:1px solid var(--border);${rowBg}">
-            <td style="padding:5px 8px;color:var(--muted);">${seq + 1}</td>
-            <td style="padding:5px 8px;"><b style="color:#a5b4fc;">${esc(a.account)}</b>${tooSoon ? `<div style="font-size:9.5px;color:#fb923c;">⚠ ${fmtFbAgeShort(meta.lastPostHoursAgo)}</div>` : ''}</td>
-            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="id" value="${esc(a.id)}" style="font-size:11px;padding:3px 5px;width:62px;" /></td>
-            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="pageUrl" value="${esc(a.pageUrl)}" style="font-size:11px;padding:3px 5px;min-width:160px;" /></td>
-            <td style="padding:5px 8px;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(a.videoPath)}">${esc(a.videoName || a.videoPath)}${a.presetName ? `<div style="font-size:9.5px;color:#94a3b8;">${esc(a.presetName)}</div>` : ''}</td>
-            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="caption" value="${esc(a.caption)}" style="font-size:11px;padding:3px 5px;min-width:150px;" /></td>
-            <td style="padding:5px 6px;"><input type="text" data-fba-row="${idx}" data-fba-col="chapUrl" value="${esc(a.chapUrl)}" placeholder="⚠ Thiếu Link Chap 1..." style="font-size:11px;padding:3px 5px;min-width:150px;${noChap ? 'border-color:rgba(245,158,11,.6);' : ''}" /></td>
-            <td style="padding:5px 8px;">${stBadge}</td>
-            <td style="padding:5px 8px;">${lastTxt}</td>
-            <td style="padding:5px 6px;text-align:center;"><button type="button" class="btn-sm" data-fba-del="${idx}" style="padding:2px 6px;font-size:10.5px;color:#fca5a5;">🗑</button></td>
-          </tr>
-        `;
-      }).join('');
-      if (warnBadge) {
-        const parts = [];
-        if (warnNoChap > 0) parts.push(`${warnNoChap} thiếu Chap 1`);
-        if (warnSoon > 0) parts.push(`${warnSoon} Page < ${minHrs}h`);
-        if (parts.length > 0) {
-          warnBadge.style.display = 'inline-block';
-          warnBadge.textContent = `⚠ ${parts.join(' · ')}`;
-        } else {
-          warnBadge.style.display = 'none';
-        }
-      }
-    }
-
-    function renderFbPostLogs() {
-      const box = $('fbPostLogBox');
-      if (!box) return;
-      if (fbPostLogs.length === 0) {
-        box.innerHTML = `<div style="color:#64748b;">Chưa có log đăng FB nào.</div>`;
-        return;
-      }
-      box.innerHTML = fbPostLogs.slice(-200).map((l) => {
-        const col = l.level === 'error' ? '#f87171' : (l.level === 'warn' ? '#fbbf24' : (l.level === 'success' ? '#34d399' : '#cbd5e1'));
-        return `<div style="color:${col};"><span style="color:#64748b;">${esc(l.ts)}</span> <b style="color:#818cf8;">[${esc(l.name)}]</b> ${esc(l.text)}</div>`;
-      }).join('');
-      box.scrollTop = box.scrollHeight;
-    }
-
-    // Event bindings for FB Poster tab
-    $('btnFbPostRefresh').addEventListener('click', loadPosterTab);
-    $('btnFbCheckSelectedVias').addEventListener('click', async () => {
-      const targets = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && !a.running);
-      if (targets.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đang không chạy!', true);
-      let ok = 0;
-      for (const a of targets) {
-        try {
-          await api(`/api/poster/accounts/${encodeURIComponent(a.name)}/check-pages`, { method: 'POST' });
-          ok++;
-        } catch (err) { toast(`${a.name}: ${err.message}`, true); }
-      }
-      if (ok > 0) toast(`Đã bắt đầu Check Page ẩn (ưu tiên mục A. PAGE ĐÍCH) cho ${ok} VIA!`);
-    });
-    if ($('btnFbRunSheetsSelected')) {
-      $('btnFbRunSheetsSelected').addEventListener('click', async () => {
-        const names = fbPostAccounts.filter((a) => fbCheckedAccs.has(a.name) && a.hasSheet && !a.running).map((a) => a.name);
-        if (names.length === 0) return toast('Hãy tích chọn ít nhất 1 VIA đã điền link Google Sheet (và đang không chạy)!', true);
-        if (!confirm(`Bắt đầu chạy đăng song song trực tiếp từ Google Sheet cho: ${names.join(', ')}?`)) return;
-        try {
-          const res = await api('/api/poster/run-all-sheets', { method: 'POST', body: JSON.stringify({ names }) });
-          toast(`Đã khởi chạy đăng từ Sheet cho ${(res.started || []).length} VIA (${(res.started || []).join(', ')})!`);
-        } catch (err) { toast(err.message, true); }
-      });
-    }
-    $('btnFbClearLogs').addEventListener('click', () => { fbPostLogs = []; renderFbPostLogs(); });
-    $('btnFbPostStopAll').addEventListener('click', async () => {
-      try {
-        await api('/api/poster/stop-all', { method: 'POST' });
-        toast('Đã gửi lệnh dừng tất cả VIA đang chạy.');
-      } catch (err) { toast(err.message, true); }
-    });
-    $('fbPostPageAccSel').addEventListener('change', (e) => switchActiveVia(e.target.value));
-    $('fbPostPageFilter').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
-    $('fbPostPageSort').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
-    $('fbPostPageSearch').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); });
-    $('fbDistDelay').addEventListener('input', () => saveInputsToVia(fbCurrentPageAcc));
-    $('fbDistMinHrs').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostPages(); renderFbAssignments(); });
-    $('fbPostVidFilter').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
-    if ($('fbHideUsedOther')) {
-      $('fbHideUsedOther').addEventListener('change', (e) => {
-        try { localStorage.setItem(FB_HIDE_OTHER_LS_KEY, e.target.checked ? '1' : '0'); } catch {}
-        renderFbPostVideos();
-      });
-    }
-    $('fbPostVidProj').addEventListener('change', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
-    $('fbPostVidSearch').addEventListener('input', () => { saveInputsToVia(fbCurrentPageAcc); renderFbPostVideos(); });
-
-    $('btnFbPagesAll').addEventListener('click', () => {
-      for (const pg of getFilteredFbPages()) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
-      renderFbPostPages();
-    });
-    async function addPagesToGlobalBlacklist(items = [], reason = 'Đã lọc/xóa', fromAccount = '') {
-      if (!items.length) return;
-      try {
-        const res = await api('/api/poster/blocked-pages', {
-          method: 'POST',
-          body: JSON.stringify({
-            reason,
-            pages: items.map((p) => ({
-              pageUrl: p.pageUrl,
-              pageName: p.pageName || p.id || '',
-              reason: p.reason || reason,
-              fromAccount,
-            })),
-          }),
-        });
-        if ($('fbBlockedCount')) $('fbBlockedCount').textContent = res.total ?? 0;
-      } catch {}
-    }
-    async function openFbBlockedModal() {
-      $('fbBlockedModal').classList.add('open');
-      $('fbBlockedBody').innerHTML = `<div style="font-size:12px;color:var(--muted);padding:14px;text-align:center;">Đang tải...</div>`;
-      try {
-        const res = await api('/api/poster/blocked-pages');
-        renderFbBlockedList(res.blocked || []);
-      } catch (err) { toast(err.message, true); }
-    }
-    function renderFbBlockedList(list) {
-      if ($('fbBlockedCount')) $('fbBlockedCount').textContent = list.length;
-      if ($('fbBlkModalCount')) $('fbBlkModalCount').textContent = list.length;
-      const box = $('fbBlockedBody');
-      if (list.length === 0) {
-        box.innerHTML = `<div style="font-size:12px;color:#64748b;padding:18px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có Page nào trong danh sách chặn. Khi bạn xóa Page ở danh sách chọn đăng, tool sẽ tự lưu vào đây để cả VIA mới sau này cũng không đăng lại!</div>`;
-        return;
-      }
-      box.innerHTML = list.map((b) => `
-        <div style="display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;background:rgba(30,41,59,.55);border:1px solid var(--border);font-size:11.5px;">
-          <div style="flex:1;min-width:0;">
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-              <b style="color:#f8fafc;">${esc(b.pageName || '(không tên)')}</b>
-              ${b.reason ? `<span class="badge b-err" style="font-size:9.5px;">${esc(b.reason)}</span>` : ''}
-              ${b.fromAccount ? `<small style="color:var(--muted);">từ ${esc(b.fromAccount)}</small>` : ''}
-            </div>
-            <div style="color:#94a3b8;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.pageUrl)}</div>
-          </div>
-          <button type="button" class="btn-sm" data-fbunblk="${esc(b.pageUrl)}" style="padding:3px 8px;font-size:10.5px;border-color:#10b981;color:#6ee7b7;flex-shrink:0;">↺ Bỏ chặn</button>
-        </div>
-      `).join('');
-    }
-    $('btnFbBlockedList').addEventListener('click', openFbBlockedModal);
-    $('btnCloseFbBlocked').addEventListener('click', () => $('fbBlockedModal').classList.remove('open'));
-    $('fbBlockedModal').addEventListener('click', (e) => { if (e.target === $('fbBlockedModal')) $('fbBlockedModal').classList.remove('open'); });
-    $('fbBlockedBody').addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-fbunblk]');
-      if (!btn) return;
-      try {
-        const res = await api(`/api/poster/blocked-pages?pageUrl=${encodeURIComponent(btn.dataset.fbunblk)}`, { method: 'DELETE' });
-        renderFbBlockedList(res.blocked || []);
-        toast('Đã bỏ chặn Page — bấm "Nạp Page từ Sheet" để lấy lại nếu cần!');
-      } catch (err) { toast(err.message, true); }
-    });
-    $('btnFbBlkClearAll').addEventListener('click', async () => {
-      if (!confirm('Bỏ chặn TẤT CẢ Page trong danh sách chặn toàn hệ thống?')) return;
-      try {
-        const res = await api('/api/poster/blocked-pages?all=1', { method: 'DELETE' });
-        renderFbBlockedList(res.blocked || []);
-        toast('Đã bỏ chặn toàn bộ Page!');
-      } catch (err) { toast(err.message, true); }
-    });
-    async function saveFbPagesKeep(accName, keepList, removedUrls = [], msg = '') {
-      const payload = keepList.map((p) => ({ id: p.id || '', pageUrl: p.pageUrl }));
-      const res = await api(`/api/poster/accounts/${encodeURIComponent(accName)}/pages`, {
-        method: 'POST',
-        body: JSON.stringify({ pages: payload }),
-      });
-      fbPostPagesByAcc[accName] = res.pages || [];
-      for (const u of removedUrls) fbCheckedPages.delete(`${accName}||${u}`);
-      const accObj = fbPostAccounts.find((a) => a.name === accName);
-      if (accObj) accObj.savedPagesCount = (res.pages || []).length;
-      renderFbPostAccounts();
-      renderFbViaTabs();
-      renderFbPostPages();
-      if (msg) toast(msg);
-    }
-    $('btnFbPagesNone').addEventListener('click', () => {
-      for (const pg of getFilteredFbPages()) fbCheckedPages.delete(`${fbCurrentPageAcc}||${pg.pageUrl}`);
-      renderFbPostPages();
-    });
-    $('btnFbPagesDelChecked').addEventListener('click', async () => {
-      const via = fbCurrentPageAcc;
-      if (!via) return;
-      const all = fbPostPagesByAcc[via] || [];
-      const drop = all.filter((pg) => fbCheckedPages.has(`${via}||${pg.pageUrl}`));
-      if (drop.length === 0) return toast('Hãy tích chọn ít nhất 1 Page cần xóa!', true);
-      if (!confirm(`Xóa ${drop.length} Page đã tích khỏi danh sách chọn đăng của "${via}"?\n• Đồng thời đưa vào Danh sách chặn chung để VIA mới sau này KHÔNG đăng lại!\n(Không ảnh hưởng gì tới Page trên Facebook hay trên Google Sheet.)`)) return;
-      const dropSet = new Set(drop.map((p) => p.pageUrl));
-      const keep = all.filter((pg) => !dropSet.has(pg.pageUrl));
-      try {
-        await addPagesToGlobalBlacklist(drop.map((p) => ({ ...p, reason: 'Xóa thủ công' })), 'Xóa thủ công', via);
-        await saveFbPagesKeep(via, keep, [...dropSet], `🚫 Đã xóa & chặn chung ${drop.length} Page (còn ${keep.length} Page — VIA mới cũng tự bỏ qua).`);
-      } catch (err) { toast(err.message, true); }
-    });
-    $('btnFbPagesCleanDead').addEventListener('click', async () => {
-      const via = fbCurrentPageAcc;
-      if (!via) return;
-      const all = fbPostPagesByAcc[via] || [];
-      if (all.length === 0) return toast('Chưa có Page nào trong danh sách.', true);
-      const hasCheckData = all.some((p) => p.status || p.maxViews > 0);
-      if (!hasCheckData) {
-        return toast(`Chưa có dữ liệu Check Page cho "${via}" — hãy bấm 🔎 Check trước rồi mới lọc xóa Page Mất/0 view!`, true);
-      }
-      const isDead = (p) => p.status === 'missing' || p.status === 'error' || p.status === 'view_only';
-      const isNoView = (p) => (p.maxViews || 0) <= 0;
-      const deadList = all.filter(isDead);
-      const noViewOnly = all.filter((p) => !isDead(p) && isNoView(p));
-      const totalDrop = deadList.length + noViewOnly.length;
-      if (totalDrop === 0) {
-        return toast(`Không có Page Mất/Lỗi/View hay 0 view nào trong danh sách của "${via}"!`);
-      }
-      if (!confirm(`Dọn danh sách Page của "${via}"?\n\n• Page Mất / Lỗi / View: ${deadList.length}\n• Page 0 view (còn lại): ${noViewOnly.length}\n→ Tổng cộng xóa & CHẶN CHUNG: ${totalDrop} Page (còn lại ${all.length - totalDrop} Page khỏe).\n\nKhi thay VIA mới bấm "Nạp Page từ Sheet" cũng sẽ tự bỏ qua ${totalDrop} Page này!`)) return;
-      const dropItems = [
-        ...deadList.map((p) => ({ ...p, reason: p.status === 'missing' ? 'Mất quyền' : (p.status === 'view_only' ? 'Chỉ xem' : 'Lỗi Page') })),
-        ...noViewOnly.map((p) => ({ ...p, reason: '0 view' })),
-      ];
-      const dropSet = new Set(dropItems.map((p) => p.pageUrl));
-      const keep = all.filter((pg) => !dropSet.has(pg.pageUrl));
-      try {
-        await addPagesToGlobalBlacklist(dropItems, 'Mất/0 view', via);
-        await saveFbPagesKeep(via, keep, [...dropSet], `🧹 Đã xóa & chặn chung ${totalDrop} Page Mất/0 view — còn ${keep.length} Page khỏe (VIA mới cũng tự bỏ qua)!`);
-      } catch (err) { toast(err.message, true); }
-    });
-    $('btnFbVidsAll').addEventListener('click', () => {
-      const st = getViaState(fbCurrentPageAcc);
-      const set = new Set(st.checkedVids || []);
-      for (const v of getFilteredFbVideos()) set.add(v.itemId);
-      st.checkedVids = [...set];
-      persistFbPerVia();
-      renderFbPostVideos();
-    });
-    $('btnFbVidsNone').addEventListener('click', () => {
-      const st = getViaState(fbCurrentPageAcc);
-      const drop = new Set(getFilteredFbVideos().map((v) => v.itemId));
-      st.checkedVids = (st.checkedVids || []).filter((id) => !drop.has(id));
-      persistFbPerVia();
-      renderFbPostVideos();
-    });
-
-    $('btnFbImportSheetPages').addEventListener('click', async () => {
-      if (!fbCurrentPageAcc) return;
-      $('btnFbImportSheetPages').disabled = true;
-      try {
-        const res = await api(`/api/poster/accounts/${encodeURIComponent(fbCurrentPageAcc)}/import-sheet-pages`, { method: 'POST' });
-        fbPostPagesByAcc[fbCurrentPageAcc] = res.pages || [];
-        for (const pg of (res.pages || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
-        renderFbPostPages();
-        const skipNote = res.blockedSkipped > 0 ? ` (tự lọc bỏ ${res.blockedSkipped} Page trong Danh sách chặn)` : '';
-        toast(`Đã nạp ${res.count} Page từ Google Sheet của ${fbCurrentPageAcc}${skipNote}!`);
-      } catch (err) { toast(err.message, true); }
-      finally { $('btnFbImportSheetPages').disabled = false; }
-    });
-
-    if ($('btnFbImportViaPages')) {
-      $('btnFbImportViaPages').addEventListener('click', async () => {
-        if (!fbCurrentPageAcc) return;
-        const btn = $('btnFbImportViaPages');
-        btn.disabled = true;
-        btn.textContent = '⏳ Đang quét VIA...';
-        try {
-          const res = await api(`/api/poster/accounts/${encodeURIComponent(fbCurrentPageAcc)}/import-via-pages`, { method: 'POST' });
-          fbPostPagesByAcc[fbCurrentPageAcc] = res.pages || [];
-          for (const pg of (res.pages || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
-          const accObj = fbPostAccounts.find((x) => x.name === fbCurrentPageAcc);
-          if (accObj) accObj.savedPagesCount = res.count ?? (res.pages || []).length;
-          renderFbPostAccounts();
-          renderFbPostPages();
-          renderFbViaTabs();
-          const skipNote = res.blockedSkipped > 0 ? ` · bỏ ${res.blockedSkipped} Page chặn` : '';
-          toast(`👤 Đã quét ${res.found || 0} Page từ ${fbCurrentPageAcc} (+${res.added || 0} mới, tổng ${res.count || 0}${skipNote})!`);
-        } catch (err) {
-          toast(err.message, true);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = '👤 Nạp Page từ VIA';
-        }
-      });
-    }
-
-    $('btnFbPastePages').addEventListener('click', () => {
-      if (!fbCurrentPageAcc) return;
-      $('fbPastePagesAccName').textContent = fbCurrentPageAcc;
-      const cur = (fbPostPagesByAcc[fbCurrentPageAcc] || []).map((p) => p.id ? `${p.id} | ${p.pageUrl}` : p.pageUrl).join('\n');
-      $('fbPastePagesText').value = cur;
-      $('fbPastePagesModal').classList.add('open');
-    });
-    $('btnCloseFbPastePages').addEventListener('click', () => $('fbPastePagesModal').classList.remove('open'));
-    $('btnSaveFbPastePages').addEventListener('click', async () => {
-      const lines = $('fbPastePagesText').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      const pages = lines.map((line, i) => {
-        if (line.includes('|')) {
-          const [id, url] = line.split('|').map((s) => s.trim());
-          return { id: id || `P${i + 1}`, pageUrl: url };
-        }
-        return { id: `P${i + 1}`, pageUrl: line };
-      }).filter((p) => /^https?:\/\//i.test(p.pageUrl));
-      try {
-        const res = await api(`/api/poster/accounts/${encodeURIComponent(fbCurrentPageAcc)}/pages`, {
-          method: 'POST',
-          body: JSON.stringify({ pages }),
-        });
-        fbPostPagesByAcc[fbCurrentPageAcc] = res.pages || [];
-        for (const pg of (res.pages || [])) fbCheckedPages.add(`${fbCurrentPageAcc}||${pg.pageUrl}`);
-        $('fbPastePagesModal').classList.remove('open');
-        renderFbPostPages();
-        toast(`Đã lưu ${(res.pages || []).length} Page cho ${fbCurrentPageAcc}!`);
-      } catch (err) { toast(err.message, true); }
-    });
-
-    // Account modal
-    let editingFbAccName = '';
-    function openFbAccModal(acc = null) {
-      editingFbAccName = acc ? acc.name : '';
-      $('fbAccModalTitle').textContent = acc ? `Sửa VIA: ${acc.name}` : 'Thêm VIA Facebook mới';
-      $('fbaName').value = acc ? acc.name : '';
-      $('fbaName').disabled = Boolean(acc);
-      $('fbaSheet').value = acc ? (acc.sheetUrl || '') : '';
-      $('fbaProxy').value = '';
-      $('fbaClearProxy').checked = false;
-      $('fbaDelay').value = acc ? acc.delaySeconds : 60;
-      $('fbaMinHrs').value = acc ? acc.minHoursBetweenPosts : 6;
-      $('fbaPrefix').value = acc ? (acc.commentPrefix || 'NEXT PART :') : 'NEXT PART :';
-      if ($('btnDeleteFbAcc')) $('btnDeleteFbAcc').style.display = acc ? 'inline-flex' : 'none';
-      $('fbAccModal').classList.add('open');
-    }
-    if ($('btnDeleteFbAcc')) {
-      $('btnDeleteFbAcc').addEventListener('click', async () => {
-        if (!editingFbAccName) return;
-        if (!confirm(`Xóa VIA "${editingFbAccName}" khỏi danh sách? (Hồ sơ Chrome trên ổ đĩa vẫn giữ nguyên.)`)) return;
-        try {
-          const res = await api(`/api/poster/accounts/${encodeURIComponent(editingFbAccName)}`, { method: 'DELETE' });
-          fbPostAccounts = res.accounts || [];
-          fbCheckedAccs.delete(editingFbAccName);
-          if (fbCurrentPageAcc === editingFbAccName) fbCurrentPageAcc = (fbPostAccounts[0] && fbPostAccounts[0].name) || '';
-          $('fbAccModal').classList.remove('open');
-          renderFbPostAccounts();
-          renderFbPostPages();
-          toast(`Đã xóa VIA "${editingFbAccName}"!`);
-        } catch (err) { toast(err.message, true); }
-      });
-    }
-    $('btnFbPostAddAcc').addEventListener('click', () => openFbAccModal(null));
-    $('btnCloseFbAccModal').addEventListener('click', () => $('fbAccModal').classList.remove('open'));
-    $('btnSaveFbAcc').addEventListener('click', async () => {
-      try {
-        const res = await api('/api/poster/accounts', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: $('fbaName').value.trim(),
-            sheetUrl: $('fbaSheet').value.trim(),
-            proxy: $('fbaProxy').value.trim(),
-            clearProxy: $('fbaClearProxy').checked,
-            delaySeconds: Number($('fbaDelay').value || 60),
-            minHoursBetweenPosts: Number($('fbaMinHrs').value || 6),
-            commentPrefix: $('fbaPrefix').value,
-          }),
-        });
-        fbPostAccounts = res.accounts || [];
-        $('fbAccModal').classList.remove('open');
-        renderFbPostAccounts();
-        toast('Đã lưu thông tin VIA!');
-      } catch (err) { toast(err.message, true); }
-    });
-
-    // Delegate account & list clicks
-    $('tab-poster').addEventListener('change', (e) => {
-      const ac = e.target.closest('[data-fbaccchk]');
-      if (ac) {
-        if (ac.checked) fbCheckedAccs.add(ac.dataset.fbaccchk);
-        else fbCheckedAccs.delete(ac.dataset.fbaccchk);
-        renderFbPostAccounts();
-        renderFbPostPages();
-        return;
-      }
-      const pc = e.target.closest('[data-fbpgchk]');
-      if (pc) {
-        if (pc.checked) fbCheckedPages.add(pc.dataset.fbpgchk);
-        else fbCheckedPages.delete(pc.dataset.fbpgchk);
-        renderFbPostPages();
-        return;
-      }
-      const vc = e.target.closest('[data-fbvidchk]');
-      if (vc) {
-        const st = getViaState(fbCurrentPageAcc);
-        const set = new Set(st.checkedVids || []);
-        if (vc.checked) set.add(vc.dataset.fbvidchk);
-        else set.delete(vc.dataset.fbvidchk);
-        st.checkedVids = [...set];
-        persistFbPerVia();
-        renderFbPostVideos();
-      }
-    });
-    $('tab-poster').addEventListener('click', async (e) => {
-      const vt = e.target.closest('[data-fbviatab]');
-      if (vt) {
-        await switchActiveVia(vt.dataset.fbviatab);
-        return;
-      }
-      const avt = e.target.closest('[data-fbavtab]');
-      if (avt) {
-        fbAssignViewMode = avt.dataset.fbavtab;
-        renderFbAssignments();
-        return;
-      }
-      const asf = e.target.closest('[data-fbasf]');
-      if (asf) {
-        fbAssignStatusFilter = asf.dataset.fbasf;
-        renderFbAssignments();
-        return;
-      }
-      if (e.target.closest('[data-fbretryissue]')) {
-        const issueRows = fbAssignments
-          .filter((a) => fbAssignViewMode === 'all' || a.account === fbCurrentPageAcc)
-          .filter((a) => {
-            const st = getAssignRowDispatch(a).status;
-            return st === 'error' || st === 'skipped';
-          });
-        if (issueRows.length === 0) return toast('Không có bài Lỗi / Bỏ qua nào để chạy lại!', true);
-        const viaSet = [...new Set(issueRows.map((r) => r.account))];
-        const minHrs = Number($('fbDistMinHrs').value || 6);
-        if (!confirm(`Chạy lại chỉ ${issueRows.length} bài Lỗi / Bỏ qua (${viaSet.join(', ')})?\n\n• Các bài Đã đăng / Chưa đăng sẽ giữ nguyên.\n• Lưu ý: bài "Bỏ qua" do chưa đủ ${minHrs}h sẽ vẫn kiểm tra theo ô "Cách: ${minHrs}h" (nếu muốn ép đăng ngay, hãy chỉnh ô "Cách" về 0 trước).`)) return;
-        try {
-          const res = await api('/api/poster/dispatch', {
-            method: 'POST',
-            body: JSON.stringify({
-              assignments: issueRows,
-              startNow: true,
-              testOne: false,
-              markQueued: false,
-              delaySeconds: Number($('fbDistDelay').value || 60),
-              minHoursBetweenPosts: minHrs,
-            }),
-          });
-          const okCnt = (res.results || []).filter((r) => r.ok).length;
-          toast(`↻ Đã chạy lại ${issueRows.length} bài Lỗi / Bỏ qua (${okCnt} VIA)!`);
-          await loadPosterTab();
-        } catch (err) { toast(err.message, true); }
-        return;
-      }
-      if (e.target.closest('[data-fbadisprefresh]')) {
-        try {
-          const d = await api('/api/poster/dispatch-statuses');
-          fbDispatchByAccPage = d.dispatchStatusByAccPage || {};
-          fbLastSuccessByPage = d.lastSuccessByPage || {};
-          renderFbAssignments();
-          toast('Đã làm mới trạng thái & thời gian đăng gần nhất!');
-        } catch (err) { toast(err.message, true); }
-        return;
-      }
-      const actBtn = e.target.closest('[data-fbact]');
-      if (actBtn) {
-        const act = actBtn.dataset.fbact;
-        const name = actBtn.dataset.fbname;
-        if (act === 'edit') {
-          openFbAccModal(fbPostAccounts.find((x) => x.name === name));
-          return;
-        }
-        if (act === 'report') {
-          openFbPageReport(name);
-          return;
-        }
-        if (act === 'progress') {
-          openFbProgModal(name);
-          return;
-        }
-        if (act === 'reset-state' && !confirm(`Reset tiến độ chạy (cả Sheet & Batch hiện tại) của "${name}" về 0?\n(Giữ nguyên danh sách Page, cặp video đã ghép và lịch sử đã đăng!)`)) {
-          return;
-        }
-        if (act === 'wipe-data') {
-          if (!confirm(`⚠️ XÓA SẠCH TOÀN BỘ dữ liệu của "${name}"?\n\nSẽ xóa:\n• Toàn bộ Chrome profile (cookies, đăng nhập FB, lịch sử, tiện ích)\n• Danh sách Page đã nạp & Báo cáo Check Page\n• Tiến độ Google Sheet, file hàng chờ & lịch sử đăng của "${name}"\n\n(Giữ nguyên ô "${name}" và cài đặt Proxy/Sheet để bạn đăng nhập nick mới sạch sẽ ngay từ đầu.)\n\nHãy đảm bảo cửa sổ Chrome của "${name}" đã đóng trước khi bấm OK!`)) {
-            return;
-          }
-          try {
-            const res = await api(`/api/poster/accounts/${encodeURIComponent(name)}/wipe-data`, { method: 'POST' });
-            delete fbPostPagesByAcc[name];
-            if (fbPerVia && fbPerVia[name]) delete fbPerVia[name];
-            persistFbPerVia();
-            fbAssignments = fbAssignments.filter((r) => r.account !== name);
-            persistFbAssignments();
-            delete fbLiveProgress[name];
-            await loadPosterTab();
-            renderFbAssignments();
-            toast(`🧹 Đã xóa sạch dữ liệu của ${name} (${(res.cleared || []).length} mục) — sẵn sàng đăng nhập nick mới!`);
-          } catch (err) { toast(err.message, true); }
-          return;
-        }
-        try {
-          const rAct = await api(`/api/poster/accounts/${encodeURIComponent(name)}/${act}`, { method: 'POST' });
-          if (act === 'open-chrome') {
-            toast(`🌐 Đã mở Chrome thường cho ${name} (dùng Meofb bình thường — nhớ đóng lại trước khi chạy đăng bài!)${rAct?.hasAuthProxy ? ' · Proxy có xác thực sẽ hỏi user/pass.' : ''}`);
-          } else {
-            toast(`Đã gửi lệnh "${act}" cho ${name}!`);
-          }
-          if (act === 'check-pages') openFbPageReport(name);
-        } catch (err) { toast(err.message, true); }
-        return;
-      }
-      const delRow = e.target.closest('[data-fba-del]');
-      if (delRow) {
-        fbAssignments.splice(Number(delRow.dataset.fbaDel), 1);
-        renderFbAssignments();
-        return;
-      }
-      const pvBtn = e.target.closest('[data-fbpgvids]');
-      if (pvBtn) {
-        openFbPageVideos(pvBtn.dataset.fbpgvids, pvBtn.dataset.fbpgacc || fbCurrentPageAcc, pvBtn.dataset.fbpgname || '');
-        return;
-      }
-      const pdBtn = e.target.closest('[data-fbpgdel]');
-      if (pdBtn) {
-        const acc = pdBtn.dataset.fbpgacc || fbCurrentPageAcc;
-        const url = pdBtn.dataset.fbpgdel;
-        const label = pdBtn.dataset.fbpgname || url;
-        const all = fbPostPagesByAcc[acc] || [];
-        const targetPg = all.find((pg) => pg.pageUrl === url);
-        const keep = all.filter((pg) => pg.pageUrl !== url);
-        try {
-          await addPagesToGlobalBlacklist([{ pageUrl: url, pageName: targetPg?.pageName || label, reason: 'Xóa thủ công' }], 'Xóa thủ công', acc);
-          await saveFbPagesKeep(acc, keep, [url], `🚫 Đã xóa & chặn chung "${label}" (VIA mới cũng tự bỏ qua — còn ${keep.length} Page).`);
-        } catch (err) { toast(err.message, true); }
-        return;
-      }
-      // Clicking a VIA card switches the independent workspace to that VIA
-      const cardEl = e.target.closest('[data-fbselectvia]');
-      if (cardEl && !e.target.closest('input, button, label')) {
-        await switchActiveVia(cardEl.dataset.fbselectvia);
-      }
-    });
-    $('fbPostAssignBody').addEventListener('input', (e) => {
-      const inp = e.target.closest('[data-fba-row]');
-      if (!inp) return;
-      const idx = Number(inp.dataset.fbaRow);
-      const col = inp.dataset.fbaCol;
-      if (fbAssignments[idx] && col) {
-        fbAssignments[idx][col] = inp.value;
-        persistFbAssignments();
-      }
-    });
-
-    // Per-VIA Smart Auto-Pair: ONLY updates active VIA's queue — NEVER wipes other VIAs!
-    $('btnFbAutoPair').addEventListener('click', () => {
-      const via = fbCurrentPageAcc;
-      if (!via) return toast('Chưa chọn VIA nào!', true);
-      let selectedPages = (fbPostPagesByAcc[via] || [])
-        .filter((pg) => fbCheckedPages.has(`${via}||${pg.pageUrl}`))
-        .map((pg) => ({ account: via, id: pg.id || '', pageUrl: pg.pageUrl }));
-      if (selectedPages.length === 0) return toast(`Hãy tích chọn ít nhất 1 Page đích của ${via}!`, true);
-
-      const st = getViaState(via);
-      const vidSet = new Set(st.checkedVids || []);
-      let selectedVids = getFilteredFbVideos().filter((v) => vidSet.has(v.itemId));
-      if (selectedVids.length === 0) return toast(`Hãy tích chọn ít nhất 1 video cho ${via}!`, true);
-
-      const doShuffle = $('fbDistShuffle')?.checked;
-      const shuffleArr = (arr) => {
-        const copy = [...arr];
-        for (let i = copy.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [copy[i], copy[j]] = [copy[j], copy[i]];
-        }
-        return copy;
-      };
-      if (doShuffle) {
-        selectedPages = shuffleArr(selectedPages);
-        selectedVids = shuffleArr(selectedVids);
-      }
-      if ($('fbDistPrioritizeChap').checked) {
-        selectedVids = [...selectedVids].sort((a, b) => (Boolean(String(b.chapUrl || '').trim()) ? 1 : 0) - (Boolean(String(a.chapUrl || '').trim()) ? 1 : 0));
-      }
-      if ($('fbDistSpreadPreset')?.checked) {
-        const byPreset = new Map();
-        for (const v of selectedVids) {
-          const key = v.presetId || v.presetName || 'default';
-          if (!byPreset.has(key)) byPreset.set(key, []);
-          byPreset.get(key).push(v);
-        }
-        const queues = [...byPreset.values()];
-        const spread = [];
-        let more = true;
-        while (more) {
-          more = false;
-          for (const q of queues) {
-            if (q.length > 0) { spread.push(q.shift()); more = true; }
-          }
-        }
-        selectedVids = spread;
-      }
-
-      const noDup = Boolean($('fbDistNoDup')?.checked);
-      const wrap = Boolean($('fbDistWrap')?.checked);
-      const usedIdx = new Set();
-      let skippedDup = 0;
-      const newRows = [];
-
-      for (let i = 0; i < selectedPages.length; i++) {
-        const pg = selectedPages[i];
-        const pKey = normFbPageUrl(pg.pageUrl);
-        const alreadyOnPage = new Set(fbPostedKeysByPage[pKey] || []);
-        const pickVideo = (allowReuse) => {
-          for (let k = 0; k < selectedVids.length; k++) {
-            const idx = (i + k) % selectedVids.length;
-            if (!allowReuse && usedIdx.has(idx)) continue;
-            const v = selectedVids[idx];
-            if (noDup && (alreadyOnPage.has(v.itemId) || alreadyOnPage.has(v.outputPath))) continue;
-            return { idx, v };
-          }
-          return null;
-        };
-        let picked = pickVideo(false);
-        if (!picked && wrap) picked = pickVideo(true);
-        if (!picked) {
-          if (noDup) skippedDup++;
-          if (!wrap && usedIdx.size >= selectedVids.length) break;
-          continue;
-        }
-        usedIdx.add(picked.idx);
-        const v = picked.v;
-        newRows.push({
-          account: via,
-          id: pg.id || `R${i + 1}`,
-          pageUrl: pg.pageUrl,
-          videoPath: v.outputPath,
-          videoName: v.title || v.presetName || 'video.mp4',
-          presetName: v.presetName || '',
-          caption: v.cleanCaption || '',
-          chapUrl: v.chapUrl || '',
-          itemId: v.itemId,
-        });
-      }
-      // Replace ONLY this VIA's rows — keep every other VIA's rows intact!
-      fbAssignments = [...fbAssignments.filter((r) => r.account !== via), ...newRows];
-      fbAssignViewMode = 'current';
-      renderFbAssignments();
-      toast(`Đã ghép ${newRows.length} bài riêng cho ${via}${skippedDup ? ` (bỏ ${skippedDup} cặp trùng Page)` : ''}!`);
-    });
-
-    $('btnFbLoadPrevPairs').addEventListener('click', async () => {
-      const via = fbCurrentPageAcc;
-      if (!via) return toast('Chưa chọn VIA nào!', true);
-      const curCount = fbAssignments.filter((r) => r.account === via).length;
-      if (curCount > 0 && !confirm(`Thay thế ${curCount} dòng hiện tại của "${via}" bằng y nguyên cặp Page ↔ Video của đợt chạy trước?\n(Các VIA khác được giữ nguyên.)`)) return;
-      const btn = $('btnFbLoadPrevPairs');
-      btn.disabled = true;
-      btn.textContent = '⏳ Đang nạp...';
-      try {
-        const res = await api(`/api/poster/accounts/${encodeURIComponent(via)}/previous-pairs`);
-        const restored = Array.isArray(res.rows) ? res.rows : [];
-        if (restored.length === 0) {
-          toast(`Chưa tìm thấy cặp Page ↔ Video cũ hợp lệ nào của ${via}.`, true);
-          return;
-        }
-        fbAssignments = [...fbAssignments.filter((r) => r.account !== via), ...restored];
-        fbAssignViewMode = 'current';
-        fbAssignStatusFilter = 'all';
-        renderFbAssignments();
-        const notes = [];
-        if (res.skippedBlocked) notes.push(`bỏ ${res.skippedBlocked} Page chặn`);
-        if (res.skippedMissingVideo) notes.push(`bỏ ${res.skippedMissingVideo} file mất`);
-        const noteTxt = notes.length ? ` (${notes.join(', ')})` : '';
-        toast(`↺ Đã nạp đúng ${restored.length} cặp lần trước cho ${via}${noteTxt}! Bấm "▶ Chạy riêng ${via}" để đăng lại.`);
-        $('fbPostAssignBody')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '↺ Nạp cặp lần trước';
-      }
-    });
-
-    $('btnFbClearAssign').addEventListener('click', () => {
-      if (fbAssignViewMode === 'all') {
-        if (fbAssignments.length && !confirm('Xóa toàn bộ bảng phân phối của tất cả VIA?')) return;
-        fbAssignments = [];
-      } else {
-        fbAssignments = fbAssignments.filter((r) => r.account !== fbCurrentPageAcc);
-      }
-      renderFbAssignments();
-    });
-
-    async function dispatchFbAssignments(startNow, testOne, onlyCurrentVia = false) {
-      const targetRows = onlyCurrentVia
-        ? fbAssignments.filter((r) => r.account === fbCurrentPageAcc)
-        : fbAssignments;
-      if (targetRows.length === 0) return toast(onlyCurrentVia ? `Chưa có bài nào trong bảng của ${fbCurrentPageAcc}!` : 'Chưa có dòng phân phối nào!', true);
-      const viaSet = [...new Set(targetRows.map((r) => r.account))];
-      if (startNow && !testOne && !confirm(`Bắt đầu đăng ${targetRows.length} bài (${viaSet.join(', ')})?`)) return;
-      try {
-        const res = await api('/api/poster/dispatch', {
-          method: 'POST',
-          body: JSON.stringify({
-            assignments: targetRows,
-            startNow,
-            testOne,
-            markQueued: true,
-            delaySeconds: Number($('fbDistDelay').value || 60),
-            minHoursBetweenPosts: Number($('fbDistMinHrs').value || 6),
-          }),
-        });
-        const okCnt = (res.results || []).filter((r) => r.ok).length;
-        toast(startNow ? `Đã xuất CSV và khởi chạy ${okCnt} VIA!` : `Đã lưu CSV cho ${okCnt} VIA (outputs/fb_queue)!`);
-        await loadPosterTab();
-      } catch (err) { toast(err.message, true); }
-    }
-    $('btnFbSaveCsv').addEventListener('click', () => dispatchFbAssignments(false, false, fbAssignViewMode === 'current'));
-    $('btnFbRunTest').addEventListener('click', () => dispatchFbAssignments(true, true, true));
-    if ($('btnFbRunOneVia')) $('btnFbRunOneVia').addEventListener('click', () => dispatchFbAssignments(true, false, true));
-    $('btnFbRunNow').addEventListener('click', () => dispatchFbAssignments(true, false, false));
-
-    // ================= FB SHEET PROGRESS MODAL =================
-    let fbProgData = null;
-    let fbProgFilter = 'ALL';
-    async function openFbProgModal(name) {
-      fbProgFilter = 'ALL';
-      $('fbProgTitle').textContent = `📈 Tiến độ đăng Sheet — ${name}`;
-      document.querySelectorAll('#fbProgFilters [data-fbprf]').forEach((b) => {
-        b.style.background = b.dataset.fbprf === 'ALL' ? '#4f46e5' : '';
-        b.style.color = b.dataset.fbprf === 'ALL' ? '#fff' : '';
-      });
-      $('fbProgModal').classList.add('open');
-      try {
-        fbProgData = await api(`/api/poster/accounts/${encodeURIComponent(name)}/progress`);
-        renderFbProgModal();
-      } catch (err) { toast(err.message, true); }
-    }
-    function renderFbProgModal() {
-      const d = fbProgData || { total: 0, done: 0, skipped: 0, error: 0, entries: [] };
-      const kpi = (l, v, c) => `<div style="background:rgba(15,23,42,.7);border:1px solid var(--border);border-radius:8px;padding:8px 10px;"><div style="font-size:10.5px;color:var(--muted);">${l}</div><div style="font-size:18px;font-weight:700;color:${c};">${v}</div></div>`;
-      $('fbProgSummary').innerHTML = [
-        kpi('Đã chạy', d.total, '#f8fafc'),
-        kpi('✅ Thành công', d.done, '#34d399'),
-        kpi('⚠ Bỏ qua', d.skipped, '#fbbf24'),
-        kpi('❌ Lỗi', d.error, '#f87171'),
-      ].join('');
-      const rows = (d.entries || []).filter((r) => fbProgFilter === 'ALL' || r.status === fbProgFilter);
-      const tb = $('fbProgTbody');
-      if (rows.length === 0) {
-        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">Chưa có dòng nào ở mục này.</td></tr>`;
-        return;
-      }
-      tb.innerHTML = rows.map((r) => {
-        const b = r.status === 'done' ? '<span class="badge b-ok">✅ Thành công</span>'
-          : r.status === 'skipped' ? '<span class="badge b-warn">⚠ Bỏ qua</span>'
-          : '<span class="badge b-err">❌ Lỗi</span>';
-        return `<tr style="border-top:1px solid var(--border);">
-          <td style="padding:6px 9px;font-weight:600;">${esc(r.rowNum)}</td>
-          <td style="padding:6px 9px;">${b}</td>
-          <td style="padding:6px 9px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><a href="${esc(r.pageUrl)}" target="_blank" style="color:#60a5fa;text-decoration:none;">${esc(r.pageUrl)}</a></td>
-          <td style="padding:6px 9px;color:${r.status === 'error' ? '#fca5a5' : '#cbd5e1'};word-break:break-word;font-size:11px;">${esc((r.reason || '—').slice(0, 260))}</td>
-          <td style="padding:6px 9px;color:var(--muted);font-size:10.5px;">${r.finishedAt ? esc(new Date(r.finishedAt).toLocaleString('vi-VN')) : '—'}</td>
-        </tr>`;
-      }).join('');
-    }
-    $('btnCloseFbProgModal').addEventListener('click', () => $('fbProgModal').classList.remove('open'));
-    $('fbProgModal').addEventListener('click', (e) => { if (e.target === $('fbProgModal')) $('fbProgModal').classList.remove('open'); });
-    $('fbProgFilters').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-fbprf]');
-      if (!b) return;
-      fbProgFilter = b.dataset.fbprf;
-      document.querySelectorAll('#fbProgFilters [data-fbprf]').forEach((x) => {
-        x.style.background = x === b ? '#4f46e5' : '';
-        x.style.color = x === b ? '#fff' : '';
-      });
-      renderFbProgModal();
-    });
-
-    // ================= FB PAGE CHECK REPORT MODAL =================
-    let fbPcName = '';
-    let fbPcData = null;
-    let fbPcFilter = 'ALL';
-    let fbPcTimer = null;
-
-    function fmtFbViews(n) {
-      if (!Number.isFinite(n) || n <= 0) return '0';
-      if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
-      if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
-      return String(n);
-    }
-    function fbHeatBadge(maxV, avgV) {
-      if (maxV >= 10000 || avgV >= 5000) return ' <span class="badge b-err" style="font-size:9.5px;">🔥🔥 Nổ</span>';
-      if (maxV >= 1000 || avgV >= 500) return ' <span class="badge b-warn" style="font-size:9.5px;">🔥 Lên</span>';
-      if (maxV >= 150) return ' <span class="badge b-run" style="font-size:9.5px;">⚡ Reach</span>';
-      return '';
-    }
-    async function loadFbPageReport(name) {
-      fbPcData = await api(`/api/poster/accounts/${encodeURIComponent(name)}/page-check`);
-      renderFbPageReport();
-    }
-    function openFbPageReport(name) {
-      fbPcName = name;
-      fbPcFilter = 'ALL';
-      $('fbPcSearch').value = '';
-      $('fbPcTitle').textContent = `📊 Báo cáo kiểm tra Page — ${name}`;
-      document.querySelectorAll('#fbPcFilters [data-fbpcf]').forEach((b) => {
-        b.style.background = b.dataset.fbpcf === 'ALL' ? '#4f46e5' : '';
-        b.style.color = b.dataset.fbpcf === 'ALL' ? '#fff' : '';
-      });
-      $('fbPcModal').classList.add('open');
-      loadFbPageReport(name).catch((e) => toast(e.message, true));
-      if (fbPcTimer) clearInterval(fbPcTimer);
-      fbPcTimer = setInterval(() => {
-        if (!fbPcName || !$('fbPcModal').classList.contains('open')) return;
-        const acc = fbPostAccounts.find((a) => a.name === fbPcName);
-        if (acc?.running || (fbPcData && fbPcData.exists && !fbPcData.finished)) {
-          loadFbPageReport(fbPcName).catch(() => {});
-        }
-      }, 3000);
-    }
-    function renderFbPageReport() {
-      const sum = fbPcData?.summary || { total: 0, checked: 0, admin: 0, hot: 0, viewOnly: 0, missing: 0, error: 0 };
-      const stTxt = !fbPcData?.exists
-        ? 'Chưa có báo cáo — bấm "↻ Check lại" để quét.'
-        : (fbPcData.finished ? 'Đã hoàn tất' : `Đang check (${sum.checked}/${sum.total})...`);
-      const kpi = (lbl, val, col) => `<div style="background:rgba(15,23,42,.7);border:1px solid var(--border);border-radius:8px;padding:8px 10px;"><div style="font-size:10.5px;color:var(--muted);">${lbl}</div><div style="font-size:16px;font-weight:700;color:${col};margin-top:2px;">${val}</div></div>`;
-      $('fbPcSummary').innerHTML = [
-        kpi('Trạng thái', `<span style="font-size:12px;">${esc(stTxt)}</span>`, '#e2e8f0'),
-        kpi('✅ Quản lý được', sum.admin ?? 0, '#34d399'),
-        kpi('🔥 Có reach (≥150)', sum.hot ?? 0, '#fbbf24'),
-        kpi('👀 Chỉ xem được', sum.viewOnly ?? 0, '#38bdf8'),
-        kpi('❌ Mất / Lỗi', (sum.missing ?? 0) + (sum.error ?? 0), '#f87171'),
-      ].join('');
-
-      const q = ($('fbPcSearch').value || '').trim().toLowerCase();
-      const sortBy = $('fbPcSort').value;
-      const rows = (fbPcData?.results || []).filter((r) => {
-        if (fbPcFilter === 'hot' && (r.maxViews || 0) < 150) return false;
-        if (fbPcFilter === 'admin' && r.status !== 'admin') return false;
-        if (fbPcFilter === 'view_only' && r.status !== 'view_only') return false;
-        if (fbPcFilter === 'missing' && r.status !== 'missing' && r.status !== 'error') return false;
-        if (q) {
-          const hay = `${r.rowNum} ${r.id || ''} ${r.pageName || ''} ${r.pageUrl || ''} ${r.note || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-      if (sortBy === 'max') rows.sort((a, b) => (b.maxViews || 0) - (a.maxViews || 0));
-      else if (sortBy === 'avg') rows.sort((a, b) => (b.avgViews || 0) - (a.avgViews || 0));
-      else rows.sort((a, b) => (a.rowNum || 0) - (b.rowNum || 0));
-
-      const tb = $('fbPcTbody');
-      if (rows.length === 0) {
-        tb.innerHTML = `<tr><td colspan="8" style="padding:20px;text-align:center;color:var(--muted);">Không có dòng nào phù hợp.</td></tr>`;
-        return;
-      }
-      const fmtAge = (h) => {
-        if (h === null || h === undefined || !Number.isFinite(h)) return '<span style="color:var(--muted);">—</span>';
-        const txt = h < 1 ? `${Math.max(1, Math.round(h * 60))}p` : (h < 48 ? `${h.toFixed(1).replace(/\.0$/, '')}h` : `${Math.round(h / 24)}d`);
-        return `<span style="color:${h < 6 ? '#fbbf24;font-weight:700' : '#34d399'};">${txt}</span>`;
-      };
-      tb.innerHTML = rows.map((r) => {
-        const badge = r.status === 'admin' ? '<span class="badge b-ok">✅ Quản lý</span>'
-          : r.status === 'view_only' ? '<span class="badge b-warn">👀 Chỉ xem</span>'
-          : r.status === 'missing' ? '<span class="badge b-err">❌ Không còn</span>'
-          : '<span class="badge b-err">⚠ Lỗi</span>';
-        const recent = Array.isArray(r.recentLabels) && r.recentLabels.length > 0 ? esc(r.recentLabels.join(' · ')) : '<span style="color:var(--muted);">—</span>';
-        const maxV = r.maxViews || 0;
-        const avgV = r.avgViews || 0;
-        return `
-          <tr style="border-top:1px solid var(--border);">
-            <td style="padding:6px 9px;font-weight:600;">${r.rowNum ?? ''}</td>
-            <td style="padding:6px 9px;">${badge}</td>
-            <td style="padding:6px 9px;font-weight:600;color:#f1f5f9;">${esc(r.pageName || '—')}</td>
-            <td style="padding:6px 9px;font-family:Consolas,monospace;font-size:11px;">${recent}</td>
-            <td style="padding:6px 9px;text-align:right;font-weight:700;">${maxV > 0 ? fmtFbViews(maxV) : '—'}${fbHeatBadge(maxV, avgV)}</td>
-            <td style="padding:6px 9px;text-align:right;">${avgV > 0 ? fmtFbViews(avgV) : '—'}</td>
-            <td style="padding:6px 9px;text-align:right;">${fmtAge(r.lastPostHoursAgo)}</td>
-            <td style="padding:6px 9px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <a href="${esc(r.pageUrl)}" target="_blank" style="color:#60a5fa;text-decoration:none;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(r.pageUrl)}</a>
-                <button type="button" class="btn-sm" data-fbpcvids="${esc(r.pageUrl)}" data-fbpcname="${esc(r.pageName || '')}" style="padding:2px 6px;font-size:10px;border-color:rgba(14,165,233,.45);color:#7dd3fc;flex-shrink:0;">📺 Video</button>
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join('');
-    }
-    $('btnCloseFbPcModal').addEventListener('click', () => {
-      $('fbPcModal').classList.remove('open');
-      if (fbPcTimer) { clearInterval(fbPcTimer); fbPcTimer = null; }
-    });
-    $('fbPcModal').addEventListener('click', (e) => {
-      if (e.target === $('fbPcModal')) {
-        $('fbPcModal').classList.remove('open');
-        if (fbPcTimer) { clearInterval(fbPcTimer); fbPcTimer = null; }
-      }
-    });
-    $('btnFbPcRecheck').addEventListener('click', async () => {
-      if (!fbPcName) return;
-      try {
-        await api(`/api/poster/accounts/${encodeURIComponent(fbPcName)}/check-pages`, { method: 'POST' });
-        toast(`Đang chạy Check Page cho ${fbPcName}...`);
-        loadFbPageReport(fbPcName).catch(() => {});
-      } catch (err) { toast(err.message, true); }
-    });
-    $('fbPcFilters').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-fbpcf]');
-      if (!btn) return;
-      fbPcFilter = btn.dataset.fbpcf;
-      document.querySelectorAll('#fbPcFilters [data-fbpcf]').forEach((b) => {
-        b.style.background = b === btn ? '#4f46e5' : '';
-        b.style.color = b === btn ? '#fff' : '';
-      });
-      renderFbPageReport();
-    });
-    $('fbPcSearch').addEventListener('input', renderFbPageReport);
-    $('fbPcSort').addEventListener('change', renderFbPageReport);
-    $('fbPcTbody').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-fbpcvids]');
-      if (!b) return;
-      openFbPageVideos(b.dataset.fbpcvids, fbPcName, b.dataset.fbpcname || '');
-    });
-
-    // ================= FB PAGE POSTED VIDEOS & REELS SCANNER MODAL =================
-    let fbPvPageUrl = '';
-    let fbPvAccount = '';
-    let fbPvPageName = '';
-    let fbPvHistory = [];
-
-    function renderFbPvHistory() {
-      $('fbPvHistCount').textContent = fbPvHistory.length;
-      const box = $('fbPvHistList');
-      if (fbPvHistory.length === 0) {
-        box.innerHTML = `<div style="font-size:11.5px;color:#64748b;padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Chưa có video nào được đăng từ tool hoặc Google Sheet lên Page này. Khi đăng qua bảng phân phối hoặc <b>Chạy Sheet</b>, tool sẽ tự lưu đầy đủ Video + Caption + Link Chap 1 tại đây để sau này bấm <b>Đăng lại 1 click</b>!</div>`;
-        return;
-      }
-      box.innerHTML = fbPvHistory.map((h, i) => `
-        <div style="display:flex;gap:10px;align-items:flex-start;padding:9px;border-radius:8px;background:rgba(30,41,59,.55);border:1px solid var(--border);">
-          ${h.thumbUrl ? `<img src="${esc(h.thumbUrl)}" style="width:48px;height:76px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer;" data-fbpvplay="${i}" />` : ''}
-          <div style="min-width:0;flex:1;font-size:11.5px;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <b style="color:#f8fafc;">${esc(h.title)}</b>
-              ${h.presetName ? `<span class="badge b-idle" style="font-size:9.5px;">${esc(h.presetName)}</span>` : ''}
-              <span class="badge ${h.status === 'dispatched' ? 'b-ok' : (h.status === 'sheet_done' ? 'b-run' : 'b-warn')}" style="font-size:9.5px;">${h.status === 'dispatched' ? 'Đã gửi đăng' : (h.status === 'sheet_done' ? 'Đã đăng từ Sheet' : 'Đã lưu CSV')}${h.repeatCount > 1 ? ` ×${h.repeatCount}` : ''}</span>
-              <small style="color:var(--muted);">${esc(h.postedAt ? new Date(h.postedAt).toLocaleString('vi-VN') : '')}</small>
-            </div>
-            <div style="color:#cbd5e1;margin-top:3px;max-height:34px;overflow:hidden;line-height:1.35;">${esc((h.caption || '').slice(0, 160))}</div>
-            <div style="color:#60a5fa;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${h.chapUrl ? `Chap 1: ${esc(h.chapUrl)}` : '<span style="color:#64748b;">Chưa có Link Chap 1</span>'}</div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
-              ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvplay="${i}" style="padding:3px 8px;font-size:10.5px;">▶ Xem</button>` : '<span class="badge b-err" style="font-size:9.5px;">Mất file video</span>'}
-              ${h.hasVideo ? `<button type="button" class="btn-green btn-sm" data-fbpvrepostnow="${i}" style="padding:3px 9px;font-size:10.5px;" title="Mở Chrome đăng lại ngay 1 video này (giữ nguyên Video + Caption + Link Chap 1, bỏ qua giới hạn giờ nghỉ)">🚀 Đăng lại ngay</button>` : ''}
-              ${h.hasVideo ? `<button type="button" class="btn-sm" data-fbpvrepost="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(99,102,241,.55);color:#c7d2fe;" title="Chỉ thêm lên đầu Bảng phân phối để chạy chung với các bài khác">➕ Thêm vào bảng</button>` : ''}
-              ${h.itemId ? `<button type="button" class="btn-sm" data-fbpvclone="${i}" style="padding:3px 8px;font-size:10.5px;border-color:rgba(139,92,246,.55);color:#ddd6fe;">🎨 Nhân bản Preset</button>` : ''}
-              ${h.source === 'sheet' ? '' : `<button type="button" class="btn-sm" data-fbpvdel="${esc(h.historyId)}" style="padding:3px 7px;font-size:10.5px;color:#fca5a5;">🗑</button>`}
-            </div>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    function renderFbPvScan(scan) {
-      const reels = scan?.reels || [];
-      $('fbPvScanCount').textContent = reels.length;
-      $('fbPvScanMeta').textContent = scan?.scannedAt
-        ? `Cập nhật: ${new Date(scan.scannedAt).toLocaleString('vi-VN')} (qua ${scan.usedProfile || 'Chrome'})`
-        : 'Bấm "🔎 Quét Reels trên Page" để xem lượt view thật.';
-      const grid = $('fbPvScanGrid');
-      if (reels.length === 0) {
-        grid.innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#64748b;padding:12px;text-align:center;">Chưa có dữ liệu quét Reels — bấm nút <b>🔎 Quét Reels trên Page</b> ở góc trên.</div>`;
-        return;
-      }
-      grid.innerHTML = reels.map((rl) => {
-        const hot = (rl.views || 0) >= 1000 ? 'border-color:rgba(245,158,11,.6);' : '';
-        return `
-          <div style="background:rgba(30,41,59,.55);border:1px solid var(--border);${hot}border-radius:8px;overflow:hidden;display:flex;flex-direction:column;">
-            <div style="position:relative;aspect-ratio:9/12;background:#020617;overflow:hidden;">
-              ${rl.thumb ? `<img src="${esc(rl.thumb)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';" />` : ''}
-              <span style="position:absolute;bottom:5px;left:5px;background:rgba(0,0,0,.75);color:${(rl.views || 0) >= 1000 ? '#fbbf24' : '#fff'};font-size:11px;font-weight:700;padding:2px 6px;border-radius:5px;">👁 ${esc(rl.viewsLabel || fmtFbViews(rl.views || 0))}</span>
-            </div>
-            <div style="padding:7px;display:flex;flex-direction:column;gap:5px;font-size:11px;">
-              <div style="color:#cbd5e1;max-height:30px;overflow:hidden;line-height:1.3;">${esc(rl.label || `Reel #${rl.reelId}`)}</div>
-              <div style="display:flex;gap:4px;">
-                <a href="${esc(rl.reelUrl)}" target="_blank" class="btn-sm" style="flex:1;text-align:center;text-decoration:none;padding:3px 5px;font-size:10px;">↗ Mở</a>
-                <button type="button" class="btn-sm" data-fbpvsendauto="${esc(rl.reelUrl)}" style="flex:1;padding:3px 5px;font-size:10px;border-color:#6366f1;color:#c7d2fe;">⚡ Tải lại</button>
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function renderFbPvStatsBar(pageUrl, accountName) {
-      const bar = $('fbPvStatsBar');
-      if (!bar) return;
-      const meta = typeof findFbPageMeta === 'function' ? findFbPageMeta(accountName, pageUrl) : null;
-      if (!meta || (!meta.maxViews && !(meta.recentLabels || []).length)) {
-        bar.style.display = 'none';
-        bar.innerHTML = '';
-        return;
-      }
-      const recent = Array.isArray(meta.recentLabels) && meta.recentLabels.length > 0 ? meta.recentLabels.join(' · ') : '—';
-      const maxTxt = meta.maxViews > 0 ? fmtFbViews(meta.maxViews) : '—';
-      const avgTxt = meta.avgViews !== null && meta.avgViews !== undefined && meta.avgViews > 0 ? fmtFbViews(meta.avgViews) : '—';
-      const ageTxt = fmtFbAgeShort(meta.lastPostHoursAgo);
-      const badge = (meta.maxViews >= 10000 || (meta.avgViews || 0) >= 5000)
-        ? '<span class="badge b-err" style="font-size:9.5px;">🔥🔥 Nổ</span>'
-        : ((meta.maxViews >= 1000 || (meta.avgViews || 0) >= 500)
-          ? '<span class="badge b-warn" style="font-size:9.5px;">🔥 Lên</span>'
-          : (meta.maxViews >= 150 ? '<span class="badge b-run" style="font-size:9.5px;">⚡ Reach</span>' : ''));
-      bar.style.display = 'flex';
-      bar.innerHTML = [
-        `<span>3 bài gần: <b style="color:#f8fafc;">${esc(recent)}</b></span>`,
-        `<span>· Max: <b style="color:#fbbf24;">${esc(maxTxt)}</b> ${badge}</span>`,
-        `<span>· TB: <b style="color:#e2e8f0;">${esc(avgTxt)}</b></span>`,
-        ageTxt ? `<span>· Cuối: <b style="color:#34d399;">${esc(ageTxt)}</b></span>` : '',
-      ].filter(Boolean).join(' ');
-    }
-
-    let _fbPvScanningUrl = '';
-    async function runFbPvScan({ silent = false } = {}) {
-      if (!fbPvPageUrl) return;
-      const targetUrl = fbPvPageUrl;
-      const targetAcc = fbPvAccount;
-      if (_fbPvScanningUrl === targetUrl) return;
-      _fbPvScanningUrl = targetUrl;
-      const b = $('btnFbPvScan');
-      b.disabled = true; b.textContent = '⏳ Đang quét view...';
-      if (!$('fbPvScanGrid').querySelector('img')) {
-        $('fbPvScanMeta').textContent = 'Đang tự động quét lượt view Reels mới nhất trên Facebook...';
-        $('fbPvScanGrid').innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#7dd3fc;padding:12px;text-align:center;">⏳ Đang quét ẩn tab Reels của Page để lấy lượt view...</div>`;
-      }
-      try {
-        const res = await api('/api/poster/pages/scan-reels', {
-          method: 'POST',
-          body: JSON.stringify({ pageUrl: targetUrl, accountName: targetAcc, maxReels: 12 }),
-        });
-        if (fbPvPageUrl === targetUrl) {
-          renderFbPvScan(res);
-          if (!silent) toast(`Đã quét ${(res.reels || []).length} Reels trên Page!`);
-        }
-      } catch (err) {
-        if (fbPvPageUrl === targetUrl) {
-          if (!silent) toast(err.message, true);
-          else {
-            $('fbPvScanMeta').textContent = `Không tự quét được: ${err.message}`;
-            if (!$('fbPvScanGrid').querySelector('img')) {
-              $('fbPvScanGrid').innerHTML = `<div style="grid-column:1/-1;font-size:11.5px;color:#fbbf24;padding:12px;text-align:center;">${esc(err.message)}</div>`;
-            }
-          }
-        }
-      } finally {
-        if (_fbPvScanningUrl === targetUrl) _fbPvScanningUrl = '';
-        b.disabled = false; b.textContent = '🔎 Quét Reels trên Page';
-      }
-    }
-
-    async function openFbPageVideos(pageUrl, accountName = '', pageName = '') {
-      fbPvPageUrl = pageUrl;
-      fbPvAccount = accountName || fbCurrentPageAcc || '';
-      fbPvPageName = pageName || '';
-      $('fbPvTitle').textContent = `📺 Video đã đăng — ${pageName || pageUrl}`;
-      $('fbPvSub').textContent = pageUrl;
-      renderFbPvStatsBar(pageUrl, fbPvAccount);
-      $('fbPvHistList').innerHTML = `<div style="font-size:12px;color:var(--muted);padding:10px;">Đang tải...</div>`;
-      $('fbPvScanGrid').innerHTML = '';
-      $('fbPageVidModal').classList.add('open');
-      try {
-        const res = await api(`/api/poster/pages/history?pageUrl=${encodeURIComponent(pageUrl)}`);
-        fbPvHistory = res.history || [];
-        renderFbPvHistory();
-        const cached = res.cachedScan || null;
-        renderFbPvScan(cached);
-        // Auto-scan live views if no cache or cache older than 30 min
-        const staleMs = 30 * 60 * 1000;
-        const cacheAge = cached?.scannedAt ? (Date.now() - (Date.parse(cached.scannedAt) || 0)) : Infinity;
-        if (fbPvPageUrl === pageUrl && (!cached || !(cached.reels || []).length || cacheAge > staleMs)) {
-          runFbPvScan({ silent: true });
-        }
-      } catch (err) {
-        toast(err.message, true);
-      }
-    }
-    $('btnCloseFbPvModal').addEventListener('click', () => $('fbPageVidModal').classList.remove('open'));
-    $('fbPageVidModal').addEventListener('click', (e) => { if (e.target === $('fbPageVidModal')) $('fbPageVidModal').classList.remove('open'); });
-    $('btnFbPvScan').addEventListener('click', () => runFbPvScan({ silent: false }));
-    $('fbPageVidModal').addEventListener('click', async (e) => {
-      const play = e.target.closest('[data-fbpvplay]');
-      if (play) {
-        const h = fbPvHistory[Number(play.dataset.fbpvplay)];
-        if (h && h.videoPath) {
-          $('vidModalTitle').textContent = h.title || 'Xem video';
-          $('vidModalPlayer').src = `/api/file?path=${encodeURIComponent(h.videoPath)}`;
-          $('vidModal').classList.add('open');
-          $('vidModalPlayer').play().catch(() => {});
-        }
-        return;
-      }
-      const repNow = e.target.closest('[data-fbpvrepostnow]');
-      if (repNow) {
-        const h = fbPvHistory[Number(repNow.dataset.fbpvrepostnow)];
-        if (!h) return;
-        const targetAcc = h.account || fbPvAccount || fbCurrentPageAcc;
-        const row = {
-          account: targetAcc,
-          id: h.pageId || 'REPOST1',
-          pageUrl: fbPvPageUrl || h.pageUrl,
-          videoPath: h.videoPath,
-          videoName: h.title || 'video.mp4',
-          caption: h.caption || '',
-          chapUrl: h.chapUrl || '',
-          itemId: h.itemId || '',
-        };
-        const accObj = fbPostAccounts.find((a) => a.name === targetAcc);
-        if (accObj && accObj.running) {
-          if (confirm(`"${targetAcc}" hiện đang chạy bài khác nên chưa mở thêm Chrome đăng ngay được.\n\n• Bấm OK: Thêm video này lên ĐẦU Bảng phân phối để chạy lượt kế tiếp.\n• Bấm Hủy: Đóng lại để bạn dừng "${targetAcc}" rồi bấm Đăng lại ngay.`)) {
-            fbAssignments.unshift(row);
-            fbAssignViewMode = 'current';
-            fbAssignStatusFilter = 'all';
-            renderFbAssignments();
-            $('fbPageVidModal').classList.remove('open');
-            $('fbPcModal').classList.remove('open');
-            $('fbPostAssignBody')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            toast(`Đã thêm lên ĐẦU bảng phân phối cho ${targetAcc}!`);
-          }
-          return;
-        }
-        repNow.disabled = true;
-        repNow.textContent = '⏳ Đang gửi...';
-        try {
-          const res = await api('/api/poster/dispatch', {
-            method: 'POST',
-            body: JSON.stringify({
-              assignments: [row],
-              startNow: true,
-              testOne: true,
-              minHoursBetweenPosts: 0,
-              markQueued: false,
-            }),
-          });
-          const r0 = (res.results || [])[0];
-          if (r0 && r0.ok === false) {
-            throw new Error(r0.error || 'Không chạy được đăng lại.');
-          }
-          if (r0 && r0.startError) {
-            throw new Error(r0.startError);
-          }
-          $('fbPageVidModal').classList.remove('open');
-          $('fbPcModal').classList.remove('open');
-          $('fbPostLogBox')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          toast(`🚀 Đang đăng lại ngay "${h.title || 'video'}" qua ${targetAcc}! Xem tiến độ ở Nhật ký đăng FB bên dưới.`);
-          refreshFbDispatchStatusesSoon();
-        } catch (err) {
-          toast(err.message, true);
-          repNow.disabled = false;
-          repNow.textContent = '🚀 Đăng lại ngay';
-        }
-        return;
-      }
-      const rep = e.target.closest('[data-fbpvrepost]');
-      if (rep) {
-        const h = fbPvHistory[Number(rep.dataset.fbpvrepost)];
-        if (!h) return;
-        const targetAcc = h.account || fbPvAccount || fbCurrentPageAcc;
-        fbAssignments.unshift({
-          account: targetAcc,
-          id: h.pageId || `R${fbAssignments.length + 1}`,
-          pageUrl: fbPvPageUrl || h.pageUrl,
-          videoPath: h.videoPath,
-          videoName: h.title || 'video.mp4',
-          caption: h.caption || '',
-          chapUrl: h.chapUrl || '',
-          itemId: h.itemId || '',
-        });
-        fbAssignViewMode = 'current';
-        fbAssignStatusFilter = 'all';
-        renderFbAssignments();
-        $('fbPageVidModal').classList.remove('open');
-        $('fbPcModal').classList.remove('open');
-        $('fbPostAssignBody')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        toast(`Đã thêm lên ĐẦU Bảng phân phối cho ${targetAcc}!`);
-        return;
-      }
-      const cl = e.target.closest('[data-fbpvclone]');
-      if (cl) {
-        const h = fbPvHistory[Number(cl.dataset.fbpvclone)];
-        if (!h || !h.itemId) return;
-        // Ensure kcItems is loaded so clone modal highlights existing presets
-        if (!kcItems || kcItems.length === 0) {
-          try { const cr = await api('/api/contents'); kcItems = cr.items || []; } catch {}
-        }
-        const match = kcItems.find((x) => x.itemId === h.itemId) || {
-          itemId: h.itemId,
-          reelId: h.reelId,
-          title: h.title,
-          presetName: h.presetName,
-          chapUrl: h.chapUrl,
-          hasSourceVideo: h.hasSourceVideo,
-          thumbUrl: h.thumbUrl,
-          project: h.project,
-        };
-        openClonePresetModal(match);
-        return;
-      }
-      const del = e.target.closest('[data-fbpvdel]');
-      if (del) {
-        const hid = del.dataset.fbpvdel;
-        if (!confirm('Xóa bản ghi này khỏi lịch sử Page? (File video vẫn giữ nguyên.)')) return;
-        try {
-          await api(`/api/poster/pages/history/${encodeURIComponent(hid)}`, { method: 'DELETE' });
-          fbPvHistory = fbPvHistory.filter((x) => x.historyId !== hid);
-          renderFbPvHistory();
-          toast('Đã xóa khỏi lịch sử Page.');
-        } catch (err) { toast(err.message, true); }
-        return;
-      }
-      const sendAuto = e.target.closest('[data-fbpvsendauto]');
-      if (sendAuto) {
-        const rlUrl = sendAuto.dataset.fbpvsendauto;
-        const cur = ($('reelUrls').value || '').trim();
-        $('reelUrls').value = cur ? `${cur}\n${rlUrl}` : rlUrl;
-        $('reelUrls').dispatchEvent(new Event('input'));
-        $('fbPageVidModal').classList.remove('open');
-        $('fbPcModal').classList.remove('open');
-        switchTab('pipeline');
-        toast('Đã nạp link Reel sang Auto Pipeline (tự tải + lọc link cmt + cào báo + render)!');
-      }
-    });
   </script>
 </body>
 </html>

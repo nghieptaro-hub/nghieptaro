@@ -747,7 +747,7 @@ function extractChapterNumForSort(title, fallbackIdx, url = '') {
   return m ? Number(m[1]) : (9000 + fallbackIdx);
 }
 
-function loadScrapedChaptersForFallback(jsonPath, maxChapters = 20) {
+function loadScrapedChaptersForFallback(jsonPath, maxChapters = 20, includeEmpty = false) {
   if (!jsonPath || !fs.existsSync(jsonPath)) return [];
   try {
     const raw = fs.readFileSync(jsonPath, 'utf8').replace(/^\uFEFF/, '');
@@ -762,19 +762,123 @@ function loadScrapedChaptersForFallback(jsonPath, maxChapters = 20) {
         return {
           index: ch.index || idx + 1,
           urlNum,
-          sortNum: extractChapterNumForSort(title, idx + 1, url),
+          // Bản cào mới (có missingChapters) đã xếp theo mục lục của trang nguồn: tin số đó.
+          sortNum: Array.isArray(data?.missingChapters) ? (ch.index || idx + 1) : extractChapterNumForSort(title, idx + 1, url),
+          sourceH1: String(ch.sourceH1 || ''),
           origIdx: idx,
           title,
           url,
           content: String(ch.content || ch.text || '').trim(),
         };
       })
-      .filter((ch) => ch.content.length >= 150)
+      .filter((ch) => includeEmpty || ch.content.length >= 150)
       .sort((a, b) => a.sortNum - b.sortNum || a.origIdx - b.origIdx)
       .slice(0, cap);
   } catch {
     return [];
   }
+}
+
+// Đọc nhanh chữ của phần tử nếu có. innerText() của Playwright chờ tới 30 giây khi phần tử
+// không tồn tại, làm mỗi truyện đứng im 30 giây trước khi Import.
+const quickText = (page, sel) => page.evaluate((q) => {
+  for (const el of document.querySelectorAll(q)) {
+    if (el.hidden || el.closest('[hidden]')) continue;
+    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (t) return t;
+  }
+  return '';
+}, sel).catch(() => '');
+
+// Các website mà TTC Studio không tự cào được (trả 0 draft): lần sau nạp thẳng bài đã cào sẵn.
+const _importBlockedHosts = new Map();
+const WRITE_TABS = Math.max(1, Math.min(5, Number(process.env.TTC_WRITE_TABS || 3)));
+const IMPORT_BLOCK_MS = 12 * 60 * 60 * 1000;
+function siteKeyOf(url) {
+  try {
+    const h = new URL(String(url || '')).hostname.toLowerCase().split('.');
+    return h.slice(h.length > 2 && h.at(-1).length === 2 && h.at(-2).length <= 3 ? -3 : -2).join('.');
+  } catch { return ''; }
+}
+
+// TTC đặt tên bài theo H1 của trang nguồn. Nếu nhiều chương có cùng H1 (là tên truyện) thì các
+// bài sẽ trùng tên và không còn số chương, nên phải tự nạp bài với đúng tên từng chương.
+function hasAmbiguousSourceTitles(chapters) {
+  const seen = new Set();
+  for (const c of chapters) {
+    if (!c.sourceH1) continue;
+    const k = normMatchText(c.sourceH1);
+    if (seen.has(k)) return true;
+    seen.add(k);
+  }
+  return false;
+}
+
+const wordShingles = (text) => {
+  const w = String(text || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const out = new Set();
+  for (let i = 0; i + 8 <= w.length; i++) out.add(w.slice(i, i + 8).join(' '));
+  return out;
+};
+const htmlToText = (h) => String(h || '')
+  .replace(/<(script|style|svg)\b[\s\S]*?<\/\1>/gi, ' ')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(Number(d)); } catch { return ' '; } })
+  .replace(/&#x([0-9a-f]+);/gi, (_, d) => { try { return String.fromCodePoint(parseInt(d, 16)); } catch { return ' '; } })
+  .replace(/&(rsquo|lsquo|apos);/gi, "'").replace(/&(ldquo|rdquo|quot);/gi, '"').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+
+/**
+ * Xác định mỗi bài vừa đăng là chương mấy. Theo tên trước; bài nào tên trùng hoặc thiếu số
+ * thì mở bài đã đăng và so NỘI DUNG với bản đã cào. Trả Map(id -> số chương) hoặc null nếu
+ * không xác định được đủ và không trùng.
+ */
+export async function resolveArticleChapters({ rows, chapters, fetchText }) {
+  const result = new Map();
+  const taken = new Set();
+  const put = (id, no) => { result.set(id, no); taken.add(no); };
+  const texts = rows.map((r) => ({ id: r.id, t: ` ${normMatchText(r.text)} ` }));
+  const names = chapters
+    .map((c) => ({ no: c.index, n: normMatchText(c.title).slice(0, 110).trim() }))
+    .filter((c) => c.n.length >= 8);
+  for (const c of names) {
+    const hit = texts.filter((r) => r.t.includes(` ${c.n}`));
+    const rivals = names.filter((o) => o.no !== c.no && (o.n.startsWith(c.n) || c.n.startsWith(o.n)));
+    if (hit.length === 1 && rivals.length === 0 && !result.has(hit[0].id)) put(hit[0].id, c.no);
+  }
+  const left = rows.filter((r) => !result.has(r.id));
+  if (left.length > 0) {
+    const free = chapters.filter((c) => !taken.has(c.index)).map((c) => ({ no: c.index, set: wordShingles(c.content) }));
+    const pages = await Promise.all(left.map(async (r) => ({ id: r.id, set: wordShingles(htmlToText(await fetchText(r.id).catch(() => ''))) })));
+    const pairs = [];
+    for (const pg of pages) {
+      for (const c of free) {
+        if (c.set.size === 0) continue;
+        let same = 0;
+        for (const x of c.set) if (pg.set.has(x)) same++;
+        pairs.push({ id: pg.id, no: c.no, score: same / c.set.size });
+      }
+    }
+    pairs.sort((a, b) => b.score - a.score);
+    for (const x of pairs) {
+      if (x.score < 0.5) break;
+      if (!result.has(x.id) && !taken.has(x.no)) put(x.id, x.no);
+    }
+  }
+  const rest = rows.filter((r) => !result.has(r.id));
+  const open = chapters.filter((c) => !taken.has(c.index));
+  if (rest.length === 1 && open.length === 1 && rows.length === chapters.length) put(rest[0].id, open[0].index);
+  if (result.size === rows.length) return result;
+  // Bản cào ít chương hơn số bài đã đăng: nếu MỌI bài cùng một tên truyện và mỗi bài ghi
+  // một số phần khác nhau thì chính tên bài đã cho thứ tự chắc chắn.
+  const re = /\b(?:chapter|part|chuong|chương|phần|phan)\s*(\d{1,3})\b/i;
+  const tagged = rows.map((r) => {
+    const line = String(r.text || '').split(/[\n\t]/).map((x) => x.trim()).find((x) => re.test(x)) || '';
+    const m = re.exec(line);
+    return { id: r.id, no: m ? Number(m[1]) : 0, name: m ? normMatchText(line.replace(m[0], ' ').replace(/#\d+.*$/, '').replace(/\(?\bthe end\b\)?/i, ' ')) : '' };
+  });
+  const sameStory = tagged.every((t) => t.no > 0 && t.name.length >= 8 && t.name === tagged[0].name);
+  if (!sameStory || new Set(tagged.map((t) => t.no)).size !== rows.length) return null;
+  return new Map(tagged.sort((a, b) => a.no - b.no).map((t, i) => [t.id, i + 1]));
 }
 
 function plainTextToSafeHtml(text) {
@@ -847,6 +951,21 @@ async function _publishToTtcStudioInner({
   onLog = () => {},
   _retriedLogin = false,
 }) {
+  const readyChapters = loadScrapedChaptersForFallback(scrapedJsonPath, maxChapters);
+  if (!skipUrlImport && readyChapters.length > 0) {
+    const site = siteKeyOf(chapterUrls[0]);
+    if ((_importBlockedHosts.get(site) || 0) > Date.now()) {
+      skipUrlImport = true;
+      onLog(`⚡ TTC Studio không tự cào được ${site} — nạp thẳng ${readyChapters.length} chương đã cào sẵn.`);
+    } else if (
+      readyChapters.length >= 2
+      && readyChapters.length === loadScrapedChaptersForFallback(scrapedJsonPath, maxChapters, true).length
+      && hasAmbiguousSourceTitles(readyChapters)
+    ) {
+      skipUrlImport = true;
+      onLog(`⚡ Trang nguồn đặt tên các chương giống nhau — tự nạp ${readyChapters.length} chương với đúng tên & số chương để không bị loạn.`);
+    }
+  }
   const isTreeIq = chapterUrls.length === 1 && /treeiq\.biz/i.test(chapterUrls[0]);
   const batch = chapterUrls.slice(0, 20);
   const base = normalizeBase(portalUrl);
@@ -1021,7 +1140,7 @@ async function _publishToTtcStudioInner({
       await page.waitForTimeout(500);
 
       // Fail fast if TTC Studio's own client-side validator rejected any URL
-      const preErr = await page.locator('[data-yield-import-feedback].is-error, [data-yield-import-count].is-error').first().innerText().catch(() => '');
+      const preErr = await quickText(page, '[data-yield-import-feedback].is-error, [data-yield-import-count].is-error');
       if (preErr && preErr.trim()) {
         throw new Error(`Form TTC Studio báo lỗi link: ${preErr.trim()}`);
       }
@@ -1042,7 +1161,7 @@ async function _publishToTtcStudioInner({
         importPostSent = true;
         onLog(`✅ Đã gửi POST Import (${cleanUrls.length} chương) — đang chờ TTC Studio xử lý xong...`);
       } else if (page.url().includes('/import')) {
-        const inlineErr = await page.locator('[data-yield-import-feedback].is-error, [data-yield-import-count].is-error').first().innerText().catch(() => '');
+        const inlineErr = await quickText(page, '[data-yield-import-feedback].is-error, [data-yield-import-count].is-error');
         if (inlineErr && inlineErr.trim()) {
           throw new Error(`Form TTC Studio chặn gửi: ${inlineErr.trim()}`);
         }
@@ -1061,7 +1180,7 @@ async function _publishToTtcStudioInner({
           importPostSent = true;
           onLog(`✅ Đã gửi lại POST Import (${cleanUrls.length} chương) — đang chờ TTC Studio xử lý xong...`);
         } else if (page.url().includes('/import')) {
-          const inlineErr2 = await page.locator('[data-yield-import-feedback].is-error, .yield-warning, [role="alert"]').first().innerText().catch(() => '');
+          const inlineErr2 = await quickText(page, '[data-yield-import-feedback].is-error, .yield-warning, [role="alert"]');
           throw new Error(`Không gửi được form Import lên TTC Studio${inlineErr2 ? `: ${inlineErr2.replace(/\s+/g, ' ').trim().slice(0, 180)}` : ' (trình duyệt không tạo được POST /partner/yield/import).'}`);
         }
       }
@@ -1170,7 +1289,7 @@ async function _publishToTtcStudioInner({
         const hasPass = Boolean(document.querySelector('input[type="password"]'));
         const txt = document.body?.innerText || '';
         const createdMatch = txt.match(/(\d+)\s+draft\(s\)\s+created/i);
-        const failMatch = /import\s+failed|could not import|failed to import|unable to import|0\s+draft\(s\)\s+created|invalid https/i.test(txt);
+        const failMatch = /import\s+failed|could not import|failed to import|unable to import|\b0\s+draft\(s\)\s+created|invalid https/i.test(txt);
         const warnEl = document.querySelector('.yield-warning, .alert-danger, [role="alert"], [data-yield-import-feedback].is-error');
         const warnTxt = warnEl ? (warnEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
         return {
@@ -1228,7 +1347,7 @@ async function _publishToTtcStudioInner({
         const msgs = els.map((e) => (e.textContent || '').replace(/\s+/g, ' ').trim()).filter((s) => s.length > 4 && !/Paste an article URL to start/i.test(s));
         return msgs.slice(0, 2).join(' | ');
       }).catch(() => '');
-      const isZeroDraftImport = /0\s+draft\(s\)\s+created/i.test(banner);
+      const isZeroDraftImport = /\b0\s+draft\(s\)\s+created/i.test(banner);
       const hasLocalJson = Boolean(scrapedJsonPath && fs.existsSync(scrapedJsonPath));
       if (isZeroDraftImport && hasLocalJson) {
         onLog(`ℹ️ TTC Import trả 0 draft (${banner.slice(0, 120)}) — chuyển sang nạp bài đã cào sẵn qua "+ Write Article"...`);
@@ -1317,7 +1436,7 @@ async function _publishToTtcStudioInner({
     // NEVER fall back to domain=all (which mixes in drafts/articles from other domains in the same TTC account!).
     const seriesQDomain = qDomain;
     const tryUrls = [targetArticlesUrl, targetArticlesUrl];
-    for (let attempt = 0; artState.draftCount === 0 && attempt < tryUrls.length; attempt++) {
+    for (let attempt = 0; !skipUrlImport && artState.draftCount === 0 && attempt < tryUrls.length; attempt++) {
       await clearClientFiltersIfNeeded();
       await page.waitForTimeout(300);
       artState = await readArticlesState();
@@ -1338,6 +1457,7 @@ async function _publishToTtcStudioInner({
     // Fallback: if TTC's server-side URL importer returned 0 drafts (e.g. Cloudflare/anti-bot blocked TTC's IP),
     // automatically publish the chapters Reel Studio already scraped locally via "+ Write Article" (Save as Draft)!
     let createdViaWriteArticle = 0;
+    let alreadyOnSiteFlag = false;
     const createdExactTitles = [];
     const tryWriteArticleFallback = async () => {
       const localChapters = loadScrapedChaptersForFallback(scrapedJsonPath, maxChapters);
@@ -1345,39 +1465,39 @@ async function _publishToTtcStudioInner({
       const probeKey = localChapters[0].title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 40);
       const alreadyOnSite = probeKey.length >= 12 && (artState.topTitles || []).some((t) => t.replace(/[^a-z0-9]+/g, ' ').includes(probeKey));
       if (alreadyOnSite) {
+        alreadyOnSiteFlag = true;
         onLog('⚠️ Bài có cùng tiêu đề đã có sẵn trong All Articles — không tự tạo trùng bằng "+ Write Article".');
         return 0;
       }
       onLog(`🔄 TTC không tự cào được link nguồn (0 draft) — tự động nạp ${localChapters.length} chương đã cào sẵn qua "+ Write Article"...`);
       let createdFallback = 0;
-      for (let ci = 0; ci < localChapters.length; ci++) {
-        const ch = localChapters[ci];
+      const writeOne = async (tab, ch) => {
         const newUrl = `${base}/partner/yield/new${qDomain}`;
-        await page.goto(newUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        await page.locator('input[name="title"]').first().waitFor({ state: 'visible', timeout: 15000 });
+        await tab.goto(newUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await tab.locator('input[name="title"]').first().waitFor({ state: 'visible', timeout: 15000 });
 
         // Ensure target domain matches resolvedSiteId
         if (resolvedSiteId) {
-          const dSel = page.locator('select[name="domain"]').first();
+          const dSel = tab.locator('select[name="domain"]').first();
           if (await dSel.count()) {
             await dSel.selectOption(resolvedSiteId).catch(() => {});
           }
         }
 
-        await page.locator('input[name="title"]').first().fill(ch.title);
-        const htmlMode = page.locator('#yield-html-mode').first();
+        await tab.locator('input[name="title"]').first().fill(ch.title);
+        const htmlMode = tab.locator('#yield-html-mode').first();
         if (await htmlMode.count() && !(await htmlMode.isChecked().catch(() => false))) {
           await htmlMode.check().catch(() => {});
-          await page.waitForTimeout(150);
+          await tab.waitForTimeout(150);
         }
-        const bodyTa = page.locator('#yield-body-html, textarea[name="body"]').first();
+        const bodyTa = tab.locator('#yield-body-html, textarea[name="body"]').first();
         await bodyTa.fill(plainTextToSafeHtml(ch.content));
         await bodyTa.evaluate((el) => {
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         });
 
-        const saveDraftBtn = page.locator('button[type="submit"][name="status"][value="draft"]').first();
+        const saveDraftBtn = tab.locator('button[type="submit"][name="status"][value="draft"]').first();
         await saveDraftBtn.waitFor({ state: 'visible', timeout: 10000 });
         await saveDraftBtn.click({ noWaitAfter: true, timeout: 30000 });
 
@@ -1385,14 +1505,14 @@ async function _publishToTtcStudioInner({
         let savedOk = false;
         let saveErr = '';
         while (Date.now() - saveStart < 45000) {
-          const cur = page.url();
+          const cur = tab.url();
           if (!/\/yield\/new/i.test(cur)) {
             savedOk = true;
             break;
           }
           // Only inspect real submission errors AFTER allowing the POST to start (ignores static yellow moderation notice!)
           if (Date.now() - saveStart >= 1200) {
-            const errTxt = await page.evaluate(() => {
+            const errTxt = await tab.evaluate(() => {
               const els = [...document.querySelectorAll('.alert-danger, .error, .is-error, [role="alert"], .yield-warning')];
               for (const el of els) {
                 if (el.hidden || el.closest('[hidden]')) continue;
@@ -1411,22 +1531,49 @@ async function _publishToTtcStudioInner({
               break;
             }
           }
-          await page.waitForTimeout(600);
+          await tab.waitForTimeout(250);
         }
-        if (!savedOk) {
-          onLog(`⚠️ Lỗi lưu Draft chương ${ci + 1}/${localChapters.length}${saveErr ? `: ${saveErr}` : ' (không chuyển trang sau khi lưu)'}`);
-          break;
+        if (!savedOk) throw new Error(saveErr || 'không chuyển trang sau khi lưu');
+      };
+      // Mở vài tab cùng lúc. Thứ tự lưu không quan trọng: số chương được gán lại ở bước nối chương.
+      const queue = localChapters.map((ch) => ({ ch }));
+      const failed = [];
+      const worker = async (tab) => {
+        while (queue.length > 0) {
+          const job = queue.shift();
+          try {
+            await writeOne(tab, job.ch);
+            createdFallback++;
+            createdExactTitles.push(job.ch.title);
+            onLog(`  ✅ Đã tạo Draft ${createdFallback}/${localChapters.length}: ${job.ch.title.slice(0, 80)}`);
+          } catch (err) {
+            // Không tự lưu lại: lần trước có thể đã lưu rồi, thử lại sẽ tạo bài trùng.
+            failed.push(job.ch.index);
+            onLog(`⚠️ Lỗi lưu Draft chương ${job.ch.index}: ${String(err?.message || err).slice(0, 180)}`);
+            if (/login|đăng nhập/i.test(tab.url())) break;
+          }
         }
-        createdFallback++;
-        createdExactTitles.push(ch.title);
-        onLog(`  ✅ Đã tạo Draft ${createdFallback}/${localChapters.length}: ${ch.title.slice(0, 80)}`);
+      };
+      const extra = [];
+      try {
+        const want = Math.min(WRITE_TABS, localChapters.length);
+        while (extra.length < want - 1) {
+          const t = await ctx.newPage();
+          t.setDefaultTimeout(30000);
+          t.on('dialog', (d) => { d.accept().catch(() => {}); });
+          extra.push(t);
+        }
+        await Promise.all([page, ...extra].map(worker));
+      } finally {
+        for (const t of extra) await t.close().catch(() => {});
       }
+      if (failed.length > 0) onLog(`⚠️ Còn thiếu chương ${failed.sort((x, y) => x - y).join(', ')} trên TTC Studio.`);
       return createdFallback;
     };
 
     // Snapshot exact NEWLY created draft IDs (those NOT present in beforeDraftIds!).
     // Guarantees we ONLY publish & link THIS story's exact chapters — never old drafts or neighboring stories!
-    const urlImportReturnedZero = skipUrlImport || /0\s+draft\(s\)\s+created/i.test(capturedBanner) || (importResultKind === 'page_error');
+    const urlImportReturnedZero = skipUrlImport || /\b0\s+draft\(s\)\s+created/i.test(capturedBanner) || (importResultKind === 'page_error');
     const countNewDraftsOnPage = async () => page.evaluate((oldList) => {
       const oldSet = new Set(oldList);
       const bare = (v) => String(v || '').trim().replace(/^\d+:/, '');
@@ -1440,12 +1587,19 @@ async function _publishToTtcStudioInner({
     if (needWriteFallback) {
       createdViaWriteArticle = await tryWriteArticleFallback();
       if (createdViaWriteArticle > 0) {
+        if (!skipUrlImport && /\b0\s+draft\(s\)\s+created/i.test(capturedBanner)) {
+          _importBlockedHosts.set(siteKeyOf(batch[0]), Date.now() + IMPORT_BLOCK_MS);
+        }
         expectedCount = createdViaWriteArticle;
         await page.goto(targetArticlesUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await page.waitForTimeout(800);
         artState = await readArticlesState();
         newDraftsNow = await countNewDraftsOnPage();
       }
+    }
+
+    if (alreadyOnSiteFlag && createdViaWriteArticle === 0 && newDraftsNow === 0) {
+      throw new Error('Truyện này đã có sẵn trên TTC Studio nên không đăng trùng. Nếu muốn đăng lại, hãy xóa bản cũ trong All Articles rồi bấm Đăng TTC.');
     }
 
     // If still 0 drafts, fail with the EXACT TTC Studio banner / context + screenshot
@@ -1479,11 +1633,6 @@ async function _publishToTtcStudioInner({
     );
     const localExactTitles = localChaptersForMatch.map((c) => c.title);
     const allExactChapterTitles = [...new Set([...createdExactTitles, ...localExactTitles])];
-    const sourceOrderEntries = localChaptersForMatch
-      .filter((c) => c.urlNum !== null && c.urlNum >= 1 && c.urlNum <= 9999)
-      .map((c) => ({ normTitle: normMatchText(c.title).slice(0, 60), num: c.urlNum }))
-      .filter((e) => e.normTitle.length >= 10);
-
     // Pick strictly the brand-new Draft IDs created for THIS story (!beforeDraftIds.has(bareId)).
     // Never touch old unrelated drafts sitting on All Articles!
     await clearClientFiltersIfNeeded();
@@ -1562,6 +1711,7 @@ async function _publishToTtcStudioInner({
     if (expectedCount >= 2) {
       const maxSeriesAttempts = 2;
       let seriesDone = false;
+      let chapterById = null; // Map(ID bài -> số chương)
       let lastErrMsg = '';
       let lastOutcome = 'timeout';
 
@@ -1633,43 +1783,50 @@ async function _publishToTtcStudioInner({
           onLog(`Đang chọn đúng ${seriesPick.picked} chương mới nhất để nối Chapter Links (tổng bảng: ${totalRows})...`);
         }
 
-        // Apply EXACT chapter numbers parsed from the ORIGINAL source article URLs onto Series order inputs!
-        if (sourceOrderEntries.length > 0) {
-          const appliedCount = await page.evaluate(({ values, orderEntries }) => {
-            const norm = (s) => String(s || '')
-              .toLowerCase()
-              .replace(/['’`]/g, '')
-              .replace(/[^a-z0-9\u00c0-\u024f\u1e00-\u1eff]+/gi, ' ')
-              .replace(/\s+/g, ' ')
-              .trim();
-            const valSet = new Set(values);
-            let updated = 0;
+        // Gán số chương cho từng bài theo ID, dựa trên tên hoặc nội dung thật của bài.
+        if (localChaptersForMatch.length >= 2) {
+          if (!chapterById) {
+            const rows = await page.evaluate((values) => {
+              const want = new Set(values);
+              return [...document.querySelectorAll('input[name="articles"][type="checkbox"]')]
+                .filter((c) => want.has(String(c.value || '').trim()))
+                .map((c) => ({ id: String(c.value).trim(), text: c.closest('tr')?.innerText || '' }));
+            }, seriesPick.values);
+            chapterById = await resolveArticleChapters({
+              rows,
+              chapters: loadScrapedChaptersForFallback(scrapedJsonPath, maxChapters, true),
+              fetchText: async (id) => {
+                if (!resolvedHost) return '';
+                const r = await ctx.request.get(`https://${resolvedHost}/${normBareId(id)}-x?rs=${Date.now()}`, { timeout: 20000 });
+                return r.ok() ? r.text() : '';
+              },
+            });
+            if (!chapterById) {
+              throw new Error(`Đã đăng ${expectedCount} bài nhưng không xác định chắc được bài nào là chương mấy — chưa nối chương để tránh loạn thứ tự. Hãy nối tay trong TTC Studio.`);
+            }
+          }
+          const applied = await page.evaluate((pairs) => {
+            const want = new Map(pairs);
+            let ok = 0;
             for (const cb of document.querySelectorAll('input[name="articles"][type="checkbox"]')) {
               const v = String(cb.value || '').trim();
-              if (!valSet.has(v)) continue;
-              const tr = cb.closest('tr');
-              if (!tr) continue;
-              const rowNorm = norm(tr.innerText || '');
-              const ordInp = tr.querySelector(`input[name="order_${v}"], input[type="number"]`);
-              if (!ordInp) continue;
-              const hit = orderEntries.find((e) => rowNorm.includes(e.normTitle));
-              if (hit && String(ordInp.value) !== String(hit.num)) {
-                ordInp.value = String(hit.num);
-                ordInp.dispatchEvent(new Event('input', { bubbles: true }));
-                ordInp.dispatchEvent(new Event('change', { bubbles: true }));
-                updated++;
-              }
+              if (!want.has(v)) continue;
+              const inp = cb.closest('tr')?.querySelector(`input[name="order_${v}"], input[type="number"]`);
+              if (!inp) continue;
+              inp.value = String(want.get(v));
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+              ok++;
             }
-            return updated;
-          }, { values: seriesPick.values, orderEntries: sourceOrderEntries }).catch(() => 0);
-          if (appliedCount > 0) {
-            onLog(`🔢 Đã đồng bộ lại số thứ tự ${appliedCount} chương theo đúng link gốc!`);
-          }
+            return ok;
+          }, [...chapterById]);
+          if (applied === chapterById.size) onLog(`🔢 Đã gán đúng số thứ tự cho ${applied} chương.`);
+          else onLog(`⚠️ Chỉ gán được số thứ tự cho ${applied}/${chapterById.size} chương (không thấy ô số chương trên trang nối chương).`);
         }
 
         let finalTitle = String(storyTitle || '').trim();
         if (!finalTitle) {
-          const firstRowText = await page.locator('table tbody tr').first().innerText().catch(() => '');
+          const firstRowText = await quickText(page, 'table tbody tr');
           finalTitle = firstRowText.split(/\r?\n/)[0].replace(/#\d+.*$/, '').trim().slice(0, 120) || 'Story';
         }
 
@@ -1715,7 +1872,11 @@ async function _publishToTtcStudioInner({
           if (ch1TitleSlug && ch1TitleSlug.length >= 10 && lu.includes(ch1TitleSlug.slice(0, 36))) return true;
           return false;
         };
-        chap1Url = pickFrom.find((u) => /chapter[-_]?1(?![\d])/i.test(u))
+        const idInUrl = (u) => (String(u).match(/\/(\d{4,})(?:-|$|\?)/) || [])[1] || '';
+        const noById = new Map([...(chapterById || [])].map(([id, no]) => [normBareId(id), no]));
+        const firstNo = Math.min(...noById.values());
+        chap1Url = pickFrom.find((u) => noById.size > 0 && noById.get(idInUrl(u)) === firstNo)
+          || pickFrom.find((u) => /chapter[-_]?1(?![\d])/i.test(u))
           || pickFrom.find((u) => /part[-_]?1(?![\d])/i.test(u))
           || pickFrom.find(matchesFirstChapter)
           || pickFrom.find(notLaterChap)
@@ -1728,7 +1889,7 @@ async function _publishToTtcStudioInner({
           }
         }
         onLog(`✅ Đã lấy Link Chương 1 (${resolvedHost || 'site'}): ${chap1Url || '(chưa thấy)'}`);
-        if (chap1Url && !/chapter[-_]?1(?![\d])|part[-_]?1(?![\d])/i.test(chap1Url)) {
+        if (chap1Url && noById.get(idInUrl(chap1Url)) !== 1 && !/chapter[-_]?1(?![\d])|part[-_]?1(?![\d])/i.test(chap1Url)) {
           onLog(`⚠️ Lưu ý: lượt này chỉ khớp được ${expectedCount} bản nháp còn lại (link đầu là ${chap1Url}) — nếu là đăng lại bài đã dở trên TTC, hãy tạo job mới hoặc xóa các chương dở trên TTC để nối đủ từ Chapter 1.`);
         }
 
@@ -1791,6 +1952,22 @@ async function _publishToTtcStudioInner({
 
         if (applyOutcome === 'done') {
           onLog('✅ Đã nối Chapter Links xong!');
+          if (chap1Url && noById.size > 1) {
+            const want = [...noById].sort((x, y) => x[1] - y[1]).map((x) => x[0]).join(',');
+            let got = '';
+            for (let k = 0; k < 3 && got !== want; k++) {
+              if (k > 0) await page.waitForTimeout(2500);
+              const r = await ctx.request.get(`${chap1Url}${chap1Url.includes('?') ? '&' : '?'}rs=${Date.now()}`, { timeout: 15000 }).catch(() => null);
+              const h = r && r.ok() ? await r.text().catch(() => '') : '';
+              for (const m of h.matchAll(/<(ol|ul)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+                const ids = [...m[2].matchAll(/href=["'][^"']*\/(\d{4,})-/gi)].map((x) => x[1]).filter((x) => noById.has(x));
+                if (ids.length === noById.size) { got = ids.join(','); break; }
+              }
+            }
+            if (got === want) onLog(`✅ Đã mở lại trang thật để kiểm tra: ${noById.size} chương đúng thứ tự.`);
+            else if (got) onLog(`⚠️ Trang đã đăng đang hiện SAI thứ tự chương — hãy kiểm tra: ${chap1Url}`);
+            else onLog('ℹ️ Chưa đọc được mục lục trên trang đã đăng để kiểm tra lại thứ tự.');
+          }
           seriesDone = true;
           break;
         }
@@ -1879,6 +2056,8 @@ async function _publishToTtcStudioInner({
       targetTotalChapters >= 2
       && chap1Url
       && explicitWrongChap(chap1Url)
+      // Có trang chỉ đăng từ phần 2 (phần 1 nằm ở caption): đăng đủ số link nguồn thì không phải thiếu.
+      && !(extractChapterNumFromUrl(batch[0]) > 1 && !isTreeIq && expectedCount >= batch.length)
     );
     const isPartialResult = Boolean(
       (targetTotalChapters >= 2 && expectedCount < targetTotalChapters)

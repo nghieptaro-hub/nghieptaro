@@ -311,6 +311,8 @@ function normName(s) {
     .trim();
 }
 
+const COMMENT_SEL = 'div[role="article"], [aria-label^="Bình luận của" i], [aria-label^="Comment by" i]';
+
 async function scanCommentsOnce(page, expectedAuthorNorm) {
   // Expand any "See more" / "Xem thêm" inside comments so long URLs are revealed
   await page.evaluate(() => {
@@ -604,7 +606,7 @@ export async function extractLinkFromReelComments({
       // Open comments drawer if comments aren't already visible
       let articleCount = await page.locator('div[role="article"]').count().catch(() => 0);
       if (articleCount === 0) {
-        const clicked = await page.evaluate(() => {
+        const openDrawer = () => page.evaluate(() => {
           const selectors = [
             'div[role="button"][aria-label*="Comment" i]',
             'div[role="button"][aria-label*="Bình luận" i]',
@@ -625,14 +627,34 @@ export async function extractLinkFromReelComments({
           }
           return '';
         }).catch(() => '');
+        // Chờ tới khi bình luận hiện ra thật, thay vì chờ cứng 1,8 giây rồi quét khung trống.
+        const waitComments = (ms) => page.waitForSelector(COMMENT_SEL, { state: 'attached', timeout: ms }).then(() => true).catch(() => false);
+        let clicked = await openDrawer();
+        if (!clicked) {
+          await page.waitForTimeout(2000);
+          clicked = await openDrawer();
+        }
         if (clicked) {
           onLog(`Đã mở khung bình luận (${clicked.slice(0, 40)}).`);
-          await page.waitForTimeout(1800);
+          if (await waitComments(9000)) await page.waitForTimeout(900);
+          else {
+            // Lần mở đầu Facebook hay trả khung trống: tải lại trang và thử thêm một lần.
+            onLog('Khung bình luận trống sau 9s — tải lại trang và thử thêm lần nữa...');
+            await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+            await page.waitForTimeout(1500);
+            await openDrawer();
+            if (await waitComments(8000)) await page.waitForTimeout(900);
+          }
         }
       }
 
       const expectedNorm = normName(pageAuthor);
       let scan = await scanCommentsOnce(page, expectedNorm);
+      // Link thường hiện trễ hơn chữ: quét lại một lần trước khi kết luận.
+      if (scan.articleCount > 0 && scan.candidates.length === 0) {
+        await page.waitForTimeout(1500);
+        scan = await scanCommentsOnce(page, expectedNorm);
+      }
 
       // If no author-matched link yet, try switching sort filter from "Most relevant" -> "All comments"
       const hasOwnerHit = scan.candidates.some((c) => c.isAuthorComment);

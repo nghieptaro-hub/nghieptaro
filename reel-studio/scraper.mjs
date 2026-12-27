@@ -4,226 +4,301 @@ import { unwrapRedirectUrl } from './downloader.mjs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+// ---------- Đọc HTML thành cây (không cần thư viện ngoài) ----------
+
+const NAMED = { rsquo: '\u2019', lsquo: '\u2018', rdquo: '\u201d', ldquo: '\u201c', mdash: '\u2014', ndash: '\u2013', hellip: '\u2026' };
+const safeCode = (n) => { try { return String.fromCodePoint(n); } catch { return ''; } };
+
 function decodeHtmlEntities(str) {
   return String(str || '')
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(parseInt(d, 10)));
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => safeCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => safeCode(parseInt(d, 10)))
+    .replace(/&(rsquo|lsquo|rdquo|ldquo|mdash|ndash|hellip);/gi, (_, n) => NAMED[n.toLowerCase()])
+    .replace(/&amp;/gi, '&');
 }
 
-function stripTagsToText(html) {
-  let s = String(html || '');
-  // Drop script/style/noscript/svg/nav/header/footer/aside/form
-  s = s.replace(/<(script|style|noscript|svg|iframe|nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
-  s = s.replace(/<\/(p|div|h[1-6]|li|br|tr)>/gi, '\n');
-  s = s.replace(/<br\s*\/?>/gi, '\n');
-  s = s.replace(/<[^>]+>/g, '');
-  s = decodeHtmlEntities(s);
-  return s
-    .split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length > 0)
-    .join('\n\n');
-}
+const squash = (s) => String(s || '').replace(/[\s\u00a0]+/g, ' ').trim();
 
-function extractTitle(html) {
-  const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
-    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
-  if (og) return decodeHtmlEntities(og[1]).trim();
-  const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  if (h1) return stripTagsToText(h1[1]).replace(/\n+/g, ' ').trim();
-  const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (t) return decodeHtmlEntities(t[1]).replace(/\s+/g, ' ').trim();
-  return '';
-}
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const RAW = new Set(['script', 'style', 'noscript', 'textarea', 'title', 'iframe', 'template']);
+const BLOCK = new Set(['p', 'div', 'section', 'article', 'main', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'blockquote', 'pre', 'table', 'tr', 'hr']);
 
-function extractMainContentHtml(html) {
-  const candidates = [
-    /<article[^>]*>([\s\S]*?)<\/article>/i,
-    /<main[^>]*>([\s\S]*?)<\/main>/i,
-    /<div[^>]+class=["'][^"']*(entry-content|post-content|article-content|chapter-content|story-content|novel-content|reading-content|single-content)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i,
-  ];
-  for (const re of candidates) {
-    const m = html.match(re);
-    if (m) {
-      const inner = m[2] || m[1] || '';
-      if (inner.length > 180) return inner;
-    }
-  }
-  const body = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  return body ? body[1] : html;
-}
-
-function extractChapterNumFromUrl(url) {
-  try {
-    const p = new URL(String(url || '')).pathname.toLowerCase();
-    const re = /(?:^|[\/\-_])(?:chapter|chuong|chap|part|phan)[\/\-_]?(\d+)(?=$|[\/\-_])/gi;
-    let last = null;
-    let m;
-    while ((m = re.exec(p)) !== null) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n >= 1 && n <= 9999) last = n;
-    }
-    return last;
-  } catch {
-    return null;
-  }
-}
-
-function extractChapterLinks(html, baseUrl) {
-  const found = [];
-  const seen = new Set();
-  let baseOrigin = '';
-  let baseNorm = '';
-  let baseNum = null;
-  let baseWords = [];
-  try {
-    const bu = new URL(baseUrl);
-    baseOrigin = bu.origin;
-    bu.hash = '';
-    bu.search = '';
-    baseNorm = bu.href.replace(/\/+$/, '');
-    baseNum = extractChapterNumFromUrl(baseUrl);
-    baseWords = bu.pathname
-      .toLowerCase()
-      .replace(/(?:chapter|chuong|chap|part|phan)[\/\-_]?\d+/g, ' ')
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 4 && !/^(blog|stories|story|news|article|post|this|that|with|from|into|have|been|were|when|what|your|their|about|after|before|then|front|over|back)$/.test(w));
-  } catch {
-    return found;
-  }
-
-  // Strip footer/aside/header so sidebar & related-story cards don't pollute chapter links
-  const scanHtml = String(html || '')
-    .replace(/<(aside|footer|header)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-
-  const normAbs = (u) => {
-    try {
-      const x = new URL(u);
-      x.hash = '';
-      x.search = '';
-      return x.href.replace(/\/+$/, '');
-    } catch {
-      return String(u || '').split('#')[0].replace(/\/+$/, '');
+function parseHtml(html) {
+  const root = { tag: '#root', attrs: {}, kids: [], parent: null };
+  let cur = root;
+  const re = /<!--[\s\S]*?-->|<!(?:[^>]*)>|<\/([a-zA-Z][\w:-]*)[^>]*>|<([a-zA-Z][\w:-]*)((?:\s+|\/|[^\s"'>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*>/g;
+  let last = 0;
+  const text = (t) => { if (t) cur.kids.push({ text: decodeHtmlEntities(t), parent: cur }); };
+  const closeTo = (tag, stops) => {
+    for (let n = cur; n && n !== root; n = n.parent) {
+      if (n.tag === tag) { cur = n.parent; return; }
+      if (stops && stops.has(n.tag)) return;
     }
   };
-
-  const re = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = re.exec(scanHtml)) !== null) {
-    const rawHref = decodeHtmlEntities(m[1]).trim();
-    const label = stripTagsToText(m[2]).replace(/\n+/g, ' ').trim();
-    if (!rawHref || /^(javascript:|mailto:|tel:)/i.test(rawHref)) continue;
-    let abs = '';
-    try { abs = new URL(rawHref, baseUrl).href; } catch { continue; }
-    if (!abs.startsWith(baseOrigin)) continue;
-    const absKey = normAbs(abs);
-    if (seen.has(absKey)) continue;
-
-    // Detect chapter links by text ("Chapter 1", "Chương 2", "Ch. 3", "Part 2") or URL slug ("chapter-2", "chuong-2")
-    const isChapLabel = /\b(chapter|chuong|chương|chap|part|phần)\s*\d+\b/i.test(label);
-    const isChapUrl = /(chapter|chuong|chap|part)[-_/\s]*\d+/i.test(abs);
-    if (isChapLabel || isChapUrl) {
-      const candNum = extractChapterNumFromUrl(abs);
-      // If the source page IS already Chapter 1/Part 1, reject OTHER unrelated Chapter 1/Part 1 links (e.g. sidebar related stories)!
-      if (baseNum === 1 && candNum === 1 && absKey !== baseNorm) continue;
-      seen.add(absKey);
-      found.push({
-        title: label.slice(0, 100) || abs.split('/').filter(Boolean).pop(),
-        url: abs,
-        absKey,
-        urlNum: candNum,
-      });
-    }
-  }
-
-  // Deduplicate by canonical chapter number (keep at most 1 URL per chapter number, preferring the best match to baseUrl!)
-  if (found.length >= 2) {
-    const wordScore = (u) => {
-      if (normAbs(u) === baseNorm) return 1000;
-      if (baseWords.length === 0) return 0;
-      const p = String(u || '').toLowerCase();
-      let hits = 0;
-      for (const w of baseWords) { if (p.includes(w)) hits++; }
-      return hits;
-    };
-    const byNum = new Map();
-    const noNum = [];
-    found.forEach((item, origIdx) => {
-      const entry = { item, origIdx, score: wordScore(item.url) };
-      if (item.urlNum !== null) {
-        const prev = byNum.get(item.urlNum);
-        if (!prev || entry.score > prev.score || (entry.score === prev.score && entry.origIdx < prev.origIdx)) {
-          byNum.set(item.urlNum, entry);
-        }
-      } else {
-        noNum.push(entry);
-      }
-    });
-    const combined = [...byNum.values(), ...noNum];
-    combined.sort((a, b) => {
-      const na = a.item.urlNum !== null ? a.item.urlNum : (90000 + a.origIdx);
-      const nb = b.item.urlNum !== null ? b.item.urlNum : (90000 + b.origIdx);
-      return na - nb || a.origIdx - b.origIdx;
-    });
-    return combined.map((x) => ({ title: x.item.title, url: x.item.url }));
-  }
-  return found.map((x) => ({ title: x.title, url: x.url }));
-}
-
-function detectNextPageUrl(html, baseUrl) {
-  let baseOrigin = '';
-  try { baseOrigin = new URL(baseUrl).origin; } catch {}
-  const cleanBase = String(baseUrl || '').split('#')[0].replace(/\/+$/, '');
-
-  const relNext = html.match(/<link[^>]+rel=["']next["'][^>]+href=["']([^"']+)["']/i)
-    || html.match(/<a[^>]+rel=["']next["'][^>]+href=["']([^"']+)["']/i);
-  if (relNext) {
-    try {
-      const u = new URL(decodeHtmlEntities(relNext[1]), baseUrl).href;
-      if ((!baseOrigin || u.startsWith(baseOrigin)) && u.split('#')[0].replace(/\/+$/, '') !== cleanBase) {
-        return u;
-      }
-    } catch {}
-  }
-
-  const normalizeNavLabel = (raw) => stripTagsToText(raw)
-    .replace(/\n+/g, ' ')
-    .replace(/[→➡➔➜▸▶›»<>]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-
-  const isNextLabel = (txt) => (
-    /^(next|next chapter|next part|next episode|next page|continue reading|read next|chương sau|chương tiếp|phần sau|phần tiếp|tiếp theo)$/.test(txt)
-    || /^next\s*[:\-–—]\s*(chapter|part|episode|ch\.?|chương|phần|\d+)\b/.test(txt)
-    || /^next\s+(chapter|part|episode|chương|phần)\s*\d*\b/.test(txt)
-    || /^continue\s+to\s+(part|chapter|episode|chương|phần)\b/.test(txt)
-  );
-
-  const re = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const LIST = new Set(['ul', 'ol']);
+  const PSTOP = new Set(['div', 'section', 'article', 'main', 'li', 'blockquote', 'td', 'button']);
   let m;
   while ((m = re.exec(html)) !== null) {
-    const rawHref = decodeHtmlEntities(m[1]).trim();
-    if (!rawHref || /^(javascript:|mailto:|tel:)/i.test(rawHref)) continue;
-    const txt = normalizeNavLabel(m[2]);
-    if (!txt || !isNextLabel(txt)) continue;
-    try {
-      const uObj = new URL(rawHref, baseUrl);
-      if (baseOrigin && uObj.origin !== baseOrigin) continue;
-      if (/\/(tag|category|author|terms|privacy|contact)\//i.test(uObj.pathname)) continue;
-      const u = uObj.href;
-      if (u.split('#')[0].replace(/\/+$/, '') !== cleanBase) return u;
-    } catch {}
+    text(html.slice(last, m.index));
+    last = re.lastIndex;
+    if (m[1]) { closeTo(m[1].toLowerCase()); continue; }
+    if (!m[2]) continue;
+    const tag = m[2].toLowerCase();
+    const attrs = {};
+    const ar = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+    let a;
+    while ((a = ar.exec(m[3] || '')) !== null) {
+      const k = a[1].toLowerCase();
+      if (!(k in attrs)) attrs[k] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? '');
+    }
+    if (tag === 'li') closeTo('li', LIST);
+    if (BLOCK.has(tag)) closeTo('p', PSTOP);
+    const node = { tag, attrs, kids: [], parent: cur };
+    cur.kids.push(node);
+    if (VOID.has(tag)) continue;
+    if (RAW.has(tag)) {
+      const end = new RegExp(`</${tag}\\s*>`, 'ig');
+      end.lastIndex = last;
+      const e = end.exec(html);
+      const stop = e ? e.index : html.length;
+      if (tag === 'title') node.kids.push({ text: decodeHtmlEntities(html.slice(last, stop)), parent: node });
+      last = e ? end.lastIndex : html.length;
+      re.lastIndex = last;
+      continue;
+    }
+    cur = node;
+  }
+  text(html.slice(last));
+  return root;
+}
+
+function* walk(n) {
+  for (const k of n.kids || []) {
+    if (k.tag) { yield k; yield* walk(k); }
+  }
+}
+const find = (n, tags) => [...walk(n)].filter((x) => tags.includes(x.tag));
+const textOf = (n) => (n.text !== undefined ? n.text : (n.kids || []).map(textOf).join(' '));
+
+function metaContent(doc, name) {
+  for (const n of find(doc, ['meta'])) {
+    if ((n.attrs.property || n.attrs.name || '').toLowerCase() === name) return squash(n.attrs.content);
   }
   return '';
 }
+
+// ---------- Mục lục chương ----------
+
+const RE_CHAPTER = /^[^\p{L}\p{N}]*(?:chapter|chap|part|parte|cap[ií]tulo|chapitre|kapitel|chương|chuong|phần|phan|page|trang)\s*[.:#-]?\s*(\d{1,4})(?!\d)[\s:.|–—-]*/iu;
+const chapterNo = (t) => { const m = RE_CHAPTER.exec(String(t || '')); return m ? Number(m[1]) : 0; };
+const stripChapterPrefix = (t) => { const m = RE_CHAPTER.exec(t); return m && m[0].length < t.length ? t.slice(m[0].length).trim() : t; };
+
+// "03 Chapter 3 - Tên", "3 | Tên" -> { no: 3, title }
+function parseTocLabel(raw) {
+  const t = squash(raw);
+  if (chapterNo(t)) return { no: chapterNo(t), title: t };
+  if (/^\d{1,4}$/.test(t)) return { no: Number(t), title: '' };
+  const m = /^(\d{1,4})(?:\s*[|.:)–—-]\s*|\s+)/.exec(t);
+  const rest = m ? t.slice(m[0].length).trim() : '';
+  if (rest) return { no: chapterNo(rest) || Number(m[1]), title: rest };
+  return { no: 0, title: t };
+}
+
+function cleanHref(href, base) {
+  try {
+    const u = new URL(String(href || '').trim(), base);
+    if (!/^https?:$/.test(u.protocol)) return '';
+    u.hash = '';
+    for (const k of [...u.searchParams.keys()]) {
+      if (/^(utm.*|fbclid|gclid|mibextid|igshid|ttclid)$/i.test(k)) u.searchParams.delete(k);
+    }
+    return u.href;
+  } catch { return ''; }
+}
+
+function samePage(a, b) {
+  try {
+    const x = new URL(a); const y = new URL(b);
+    const p = x.pathname.replace(/\/+$/, ''); const q = y.pathname.replace(/\/+$/, '');
+    return x.host === y.host && p === q && (x.search === y.search || (p !== '' && (!x.search || !y.search)));
+  } catch { return false; }
+}
+
+/**
+ * Chỉ nhận chương từ MỘT danh sách có chứa chính trang đang mở (hoặc danh sách
+ * đánh số, nếu link là trang giới thiệu). Không gom link rải rác khắp trang, nên
+ * truyện gợi ý và bài liên quan không thể lọt vào thành chương.
+ */
+export function findChapterList(doc, pageUrl) {
+  let best = null;
+  let bestScore = 0;
+  for (const box of find(doc, ['ul', 'ol', 'nav', 'div'])) {
+    if (box.tag === 'div' && !/(^|[\s_-])(page-links|toc|chapter-?list|chapters)($|[\s_-])/i.test(box.attrs.class || '')) continue;
+    const seen = new Map();
+    let hasCurrent = false;
+    const add = (url, label) => {
+      if (!url) return;
+      const p = parseTocLabel(label);
+      if (samePage(url, pageUrl)) hasCurrent = true;
+      const old = seen.get(url);
+      if (!old || (!old.no && p.no)) seen.set(url, { ...p, url });
+    };
+    for (const n of walk(box)) {
+      if (n.tag === 'a' && n.attrs.href && !n.attrs.href.startsWith('#')) add(cleanHref(n.attrs.href, pageUrl), textOf(n));
+      else if ((/(^|\s)(is-)?current(\s|$)/i.test(n.attrs.class || '') || 'aria-current' in n.attrs) && n.tag !== 'a' && find(n, ['a']).length === 0) {
+        add(cleanHref(pageUrl, pageUrl), textOf(n)); // chương đang đọc đôi khi không có link
+      }
+    }
+    const all = [...seen.values()];
+    const numbered = all.filter((x) => x.no > 0);
+    if (numbered.length < 2 || numbered.length < all.length * 0.7) continue;
+    if (!hasCurrent && numbered.length < 3) continue;
+    const score = numbered.length + (hasCurrent ? 100000 : 0);
+    if (score > bestScore) { best = numbered; bestScore = score; }
+  }
+  if (!best) return [];
+  if (new Set(best.map((x) => x.no)).size === best.length) best.sort((a, b) => a.no - b.no);
+  else best.forEach((x, i) => { x.no = i + 1; });
+  return best;
+}
+
+// Số chương trong đường dẫn: /part-3-ten-truyen -> 3
+function urlChapterNo(url) {
+  try {
+    const m = [...new URL(url).pathname.matchAll(/(?:^|[/_-])(?:chapter|chuong|chap|part|phan|episode)[/_-]?(\d{1,4})(?=$|[/_-])/gi)];
+    return m.length ? Number(m.at(-1)[1]) : 0;
+  } catch { return 0; }
+}
+
+const UNIT = '(?:chapter|part|page|episode|ch|chương|phần|trang)';
+const STEP = {
+  next: {
+    // Ghi rõ là chương/phần sau: "Next Chapter", "NEXT: PART 3", "Continue to part 2"
+    strong: new RegExp(`^(?:next\\s*[:–—-]?\\s*${UNIT}\\b|continue to ${UNIT}\\b|(?:chương|phần|trang) (?:sau|tiếp))`, 'i'),
+    // Chỉ ghi "Next": có thể là bài khác, nên phải có thêm bằng chứng
+    weak: /^(?:next|continue reading|read next|tiếp theo|tiếp)$/i,
+    delta: 1,
+  },
+  prev: {
+    strong: new RegExp(`^(?:prev(?:ious)?\\s*[:–—-]?\\s*${UNIT}\\b|(?:chương|phần|trang) trước)`, 'i'),
+    weak: /^(?:prev|previous|trước)$/i,
+    delta: -1,
+  },
+};
+
+// Không dùng rel="next": trên WordPress nó trỏ sang BÀI KHÁC, làm gộp nhầm truyện.
+function findStepUrl(doc, pageUrl, dir) {
+  const { strong, weak, delta } = STEP[dir];
+  const here = urlChapterNo(pageUrl);
+  let fallback = '';
+  for (const a of find(doc, ['a'])) {
+    if (!a.attrs.href || a.attrs.href.startsWith('#')) continue;
+    const u = cleanHref(a.attrs.href, pageUrl);
+    if (!u || new URL(u).host !== new URL(pageUrl).host || samePage(u, pageUrl)) continue;
+    const labels = [textOf(a), a.attrs['aria-label'] || '']
+      .map((t) => squash(t).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''));
+    if (labels.some((t) => strong.test(t))) return u;
+    if (fallback || !labels.some((t) => weak.test(t))) continue;
+    const inOrder = here > 0 && urlChapterNo(u) === here + delta;
+    const inSeriesNav = /series-nav|chapter-?nav|chapters?-?navigation/i.test(`${a.attrs.class || ''} ${a.parent?.attrs?.class || ''}`);
+    if (inOrder || inSeriesNav) fallback = u;
+  }
+  return fallback;
+}
+
+// ---------- Nội dung chương ----------
+
+const JUNK_TAG = new Set(['script', 'style', 'noscript', 'nav', 'aside', 'form', 'button', 'iframe', 'svg', 'figure', 'template', 'header', 'footer', 'select', 'input', 'textarea']);
+const JUNK_NAME = /(^|[\s_-])(ads?|adsbygoogle|advert\w*|banner|toc|chsp-\w+|share|sharing|social|report\w*|related|recommend\w*|not-prose|comments?|breadcrumbs?|pagination|page-links|post-page-numbers|series-nav\w*|newsletter|popup|modal)($|[\s_-])/i;
+const NAV_TEXT = /^(tap next to see .*|[–—-]*\s*end of (part|chapter) \d+\s*[–—-]*(\s*click .*)?|click ["“]?next["”]? at the bottom .*|advertisement|quảng cáo|[←«]?\s*(previous|next)( (chapter|part))?\s*[→»]?)$/i;
+
+export function extractStoryText(doc) {
+  const body = find(doc, ['body'])[0] || doc;
+  const len = new Map();
+  const measure = (n) => {
+    if (n.text !== undefined) return n.text.trim().length;
+    if (JUNK_TAG.has(n.tag) || 'hidden' in n.attrs || /display:\s*none/i.test(n.attrs.style || '')) { len.set(n, -1); return 0; }
+    let t = 0;
+    for (const k of n.kids) t += measure(k);
+    len.set(n, t);
+    return t;
+  };
+  const half = body.kids.reduce((t, k) => t + measure(k), 0) / 2;
+  // Tên class giống quảng cáo nhưng chứa quá nửa trang thì đó chính là bài viết.
+  const isJunk = (n) => len.get(n) === -1
+    || (len.get(n) <= half && (JUNK_NAME.test(n.attrs.class || '') || JUNK_NAME.test(n.attrs.id || '')));
+
+  const score = new Map();
+  const give = (n, v) => { if (n && n.tag && n.tag !== '#root') score.set(n, (score.get(n) || 0) + v); };
+  const visit = (n) => {
+    for (const k of n.kids) {
+      if (k.text !== undefined) {
+        const l = squash(k.text).length;
+        if (!l) continue;
+        let b = n;
+        while (b && !BLOCK.has(b.tag) && b !== body && b.tag !== 'a') b = b.parent;
+        if (!b || b.tag === 'a') continue;
+        if (/^(p|blockquote|h\d)$/.test(b.tag)) b = b.parent;
+        give(b, l);
+        give(b?.parent, l / 2);
+      } else if (!isJunk(k)) visit(k);
+    }
+  };
+  visit(body);
+  let best = null;
+  for (const [n, v] of score) if (!best || v > score.get(best)) best = n;
+  if (!best) return '';
+
+  const out = [];
+  let buf = '';
+  const flush = () => { const t = squash(buf); buf = ''; if (t && !NAV_TEXT.test(t)) out.push(t); };
+  const read = (n) => {
+    for (const k of n.kids) {
+      if (k.text !== undefined) { buf += k.text; continue; }
+      if (isJunk(k)) continue;
+      if (k.tag === 'br') { flush(); continue; }
+      if (BLOCK.has(k.tag)) { flush(); read(k); flush(); } else read(k);
+    }
+  };
+  read(best);
+  flush();
+  return out.join('\n\n');
+}
+
+export function extractStoryTitle(doc, pageUrl, list = []) {
+  const site = metaContent(doc, 'og:site_name').toLowerCase();
+  const host = new URL(pageUrl).host.toLowerCase();
+  const curItem = list.find((c) => samePage(c.url, pageUrl));
+  const chapName = curItem ? stripChapterPrefix(curItem.title).toLowerCase() : '';
+  const trim = (t) => {
+    for (const sep of [' | ', ' - ', ' – ']) {
+      const i = t.lastIndexOf(sep);
+      if (i <= 0) continue;
+      const tail = t.slice(i + sep.length).trim().toLowerCase();
+      if (tail && (tail === site || host === tail || host.startsWith(`${tail}.`))) t = t.slice(0, i);
+    }
+    return squash(t);
+  };
+  let fallback = '';
+  const cands = [metaContent(doc, 'og:title'), ...find(doc, ['h1']).map(textOf), ...find(doc, ['title']).slice(0, 1).map(textOf)];
+  for (const raw of cands) {
+    const c = trim(squash(raw));
+    if (!c || c.toLowerCase() === site || RE_CHAPTER.exec(c)?.[0] === c) continue;
+    const s = stripChapterPrefix(c);
+    if (list.length > 1 && (s !== c || (chapName && s.toLowerCase() === chapName))) { fallback ||= s; continue; }
+    return s;
+  }
+  return fallback;
+}
+
+const pageH1 = (doc) => find(doc, ['h1']).map((n) => squash(textOf(n))).filter(Boolean).join(' | ').slice(0, 300);
+
+// ---------- Tải trang ----------
 
 function isAntiBotBlocked(status, html) {
   if (status === 403 || status === 429 || status === 503) {
@@ -262,7 +337,7 @@ function cleanGluedDomainUrl(rawUrl) {
   return s;
 }
 
-async function fetchPageHtml(url, timeoutMs = 15000) {
+async function fetchOnce(url, timeoutMs = 15000) {
   const cleanUrl = cleanGluedDomainUrl(url);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -288,6 +363,8 @@ async function fetchPageHtml(url, timeoutMs = 15000) {
         ? `Link bị cắt gọn ("...") từ thẻ xem trước bình luận FB (HTTP ${res.status}) — hãy bấm "Check link" hoặc copy link đầy đủ.`
         : `Không tải được trang (HTTP ${res.status}).`);
       err.code = 'HTTP_ERROR';
+      err.status = res.status;
+      err.retryAfter = Number(res.headers.get('retry-after')) || 0;
       throw err;
     }
     return { html, finalUrl: res.url || cleanUrl };
@@ -296,62 +373,83 @@ async function fetchPageHtml(url, timeoutMs = 15000) {
   }
 }
 
+// Giới hạn chung cho MỌI truyện đang cào: nhiều truyện chạy song song không dồn
+// hàng chục request vào cùng một website (nguyên nhân bị chặn / rớt chương).
+const MAX_PER_SITE = 6;
+const RETRIES = 3;
+const siteSlots = new Map();
+
+function siteKey(url) {
+  const p = new URL(url).hostname.split('.');
+  return p.slice(p.length > 2 && p.at(-1).length === 2 && p.at(-2).length <= 3 ? -3 : -2).join('.');
+}
+
+async function withSiteSlot(url, fn) {
+  const key = siteKey(url);
+  const s = siteSlots.get(key) || { busy: 0, queue: [] };
+  siteSlots.set(key, s);
+  if (s.busy >= MAX_PER_SITE) await new Promise((ok) => s.queue.push(ok)); // nhận lại suất của người vừa xong
+  else s.busy++;
+  try {
+    return await fn();
+  } finally {
+    const next = s.queue.shift();
+    if (next) next();
+    else if (--s.busy === 0) siteSlots.delete(key);
+  }
+}
+
+async function fetchPageHtml(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await withSiteSlot(url, () => fetchOnce(url));
+    } catch (err) {
+      const canRetry = err.code !== 'BLOCKED' && (!err.status || err.status === 429 || err.status >= 500);
+      if (!canRetry || attempt >= RETRIES) {
+        if (!err.code || err.name === 'AbortError') {
+          throw Object.assign(new Error(`Lỗi mạng sau ${attempt} lần thử (${err.name === 'AbortError' ? 'quá thời gian chờ' : err.cause?.code || err.message}).`), { code: 'NETWORK' });
+        }
+        throw err;
+      }
+      await new Promise((ok) => setTimeout(ok, Math.max(800 * 2 ** (attempt - 1), Math.min(err.retryAfter || 0, 30) * 1000)));
+    }
+  }
+}
+
 /**
- * Scrape a story or article URL into clean structured JSON + TXT.
- * Stops cleanly if blocked by anti-bot/CAPTCHA (never attempts to bypass).
+ * Cào một truyện/bài báo thành JSON + TXT. Mọi biến nằm trong hàm nên nhiều truyện
+ * chạy cùng lúc không dùng chung dữ liệu. Gặp trang chặn bot thì dừng, không vượt.
  */
 export const MAX_CHAPTERS_LIMIT = 20;
 
 export async function scrapeStoryUrl({
   url,
-  maxChapters = MAX_CHAPTERS_LIMIT, // always hard-capped at 20 chapters
+  maxChapters = MAX_CHAPTERS_LIMIT,
   chapterConcurrency = 6,
   outDir = '',
   slug = 'story',
   onLog = () => {},
 }) {
   const targetUrl = unwrapRedirectUrl(url);
-  if (!/^https?:\/\//i.test(targetUrl)) {
-    throw new Error('Link truyện/báo không hợp lệ.');
-  }
-  if (targetUrl !== String(url || '').trim()) {
-    onLog(`Đã tự bóc link gốc (bỏ chuyển hướng Facebook): ${targetUrl}`);
-  }
+  if (!/^https?:\/\//i.test(targetUrl)) throw new Error('Link truyện/báo không hợp lệ.');
+  if (targetUrl !== String(url || '').trim()) onLog(`Đã tự bóc link gốc (bỏ chuyển hướng Facebook): ${targetUrl}`);
   const hardCap = maxChapters > 0 ? Math.min(MAX_CHAPTERS_LIMIT, Number(maxChapters)) : MAX_CHAPTERS_LIMIT;
 
   onLog(`Đang cào trang: ${targetUrl}`);
   const first = await fetchPageHtml(targetUrl);
-  const storyTitle = extractTitle(first.html) || targetUrl;
-  const firstBody = stripTagsToText(extractMainContentHtml(first.html));
+  const firstUrl = cleanHref(first.finalUrl, first.finalUrl) || first.finalUrl;
+  const firstDoc = parseHtml(first.html);
+  const firstBody = extractStoryText(firstDoc);
+  const list = findChapterList(firstDoc, firstUrl);
+  const storyTitle = extractStoryTitle(firstDoc, firstUrl, list) || targetUrl;
+  let chapters = [];
 
-  // Try discovering chapter links on the landing page
-  const chapLinks = extractChapterLinks(first.html, first.finalUrl);
-  const chapters = [];
-
-  if (chapLinks.length >= 2) {
-    const normU = (u) => {
-      try {
-        const x = new URL(String(u || ''));
-        x.hash = '';
-        x.search = '';
-        return x.href.replace(/\/+$/, '');
-      } catch {
-        return String(u || '').split('#')[0].split('?')[0].replace(/\/+$/, '');
-      }
-    };
-    const firstNorm = normU(first.finalUrl);
-    const hasFirstUrl = chapLinks.some((c) => normU(c.url) === firstNorm);
-    const hasChap1Link = chapLinks.some((c) => extractChapterNumFromUrl(c.url) === 1);
-    const orderedLinks = [...chapLinks];
-    // Always include the ORIGINAL landing article as Chapter 1 if the page only links Chapter 2..N!
-    if (!hasFirstUrl && !hasChap1Link && firstBody.length >= 150) {
-      orderedLinks.unshift({ title: storyTitle, url: first.finalUrl });
-    }
-    const queue = orderedLinks.slice(0, hardCap);
+  if (list.length >= 2) {
+    const queue = list.slice(0, hardCap);
     const workers = Math.max(1, Math.min(8, Number(chapterConcurrency) || 6, queue.length));
-    const capNote = orderedLinks.length > hardCap ? ` — tự giới hạn lấy tối đa ${hardCap} chương đầu` : '';
-    onLog(`Phát hiện ${orderedLinks.length} chương (gồm chương 1 từ bài gốc)${capNote} — cào song song ${workers} luồng (${queue.length} chương).`);
-    const results = new Array(queue.length);
+    const capNote = list.length > hardCap ? ` — tự giới hạn lấy tối đa ${hardCap} chương đầu` : '';
+    onLog(`Mục lục có ${list.length} chương${capNote} — cào song song ${workers} luồng (${queue.length} chương).`);
+    chapters = new Array(queue.length); // mỗi chương một ô cố định, xong trước hay sau không đổi chỗ
     let nextIdx = 0;
     let blockedErr = null;
     const runWorker = async () => {
@@ -359,61 +457,89 @@ export async function scrapeStoryUrl({
         const i = nextIdx++;
         if (i >= queue.length) break;
         const ch = queue[i];
-        if (normU(ch.url) === firstNorm) {
-          results[i] = { index: i + 1, title: ch.title, url: ch.url, content: firstBody };
-          continue;
-        }
+        const title = chapterNo(ch.title) ? ch.title : `Chapter ${ch.no}${ch.title ? `: ${ch.title}` : ''}`;
+        const base = { index: i + 1, title, url: ch.url };
+        if (samePage(ch.url, firstUrl)) { chapters[i] = { ...base, sourceH1: pageH1(firstDoc), content: firstBody }; continue; }
         try {
           const pg = await fetchPageHtml(ch.url);
-          const content = stripTagsToText(extractMainContentHtml(pg.html));
-          results[i] = { index: i + 1, title: ch.title || extractTitle(pg.html) || `Chapter ${i + 1}`, url: pg.finalUrl, content };
-        } catch (err) {
-          if (err.code === 'BLOCKED') {
-            blockedErr = err;
-            break;
+          if (!samePage(pg.finalUrl, ch.url) && list.some((o) => o !== ch && samePage(o.url, pg.finalUrl))) {
+            throw new Error('Trang tự chuyển sang chương khác.');
           }
-          results[i] = { index: i + 1, title: ch.title, url: ch.url, content: '', error: err.message };
+          const doc = parseHtml(pg.html);
+          const content = extractStoryText(doc);
+          if (content.length < 80) throw new Error('Không bóc được nội dung chương.');
+          chapters[i] = { ...base, sourceH1: pageH1(doc), content };
+        } catch (err) {
+          if (err.code === 'BLOCKED') { blockedErr = err; break; }
+          chapters[i] = { ...base, content: '', error: err.message };
         }
       }
     };
     await Promise.all(Array.from({ length: workers }, () => runWorker()));
     if (blockedErr) throw blockedErr;
-    for (const r of results) {
-      if (r) chapters.push(r);
-    }
   } else {
-    // Follow rel=next / "Next chapter" pagination up to hardCap
-    chapters.push({ index: 1, title: storyTitle, url: first.finalUrl, content: firstBody });
-    const visited = new Set([first.finalUrl]);
-    let nextUrl = detectNextPageUrl(first.html, first.finalUrl);
-    while (nextUrl && !visited.has(nextUrl) && chapters.length < hardCap) {
-      visited.add(nextUrl);
+    // Trang không có mục lục: lần theo nút chương trước / chương sau.
+    if (firstBody.length < 80) throw new Error('Không bóc được nội dung trang.');
+    const labelOf = (doc, fallback) => {
+      const all = [metaContent(doc, 'og:title'), ...find(doc, ['h1']).map((n) => squash(textOf(n)))].filter(Boolean);
+      return all.find((t) => chapterNo(t) > 0) || fallback;
+    };
+    const visited = new Set([firstUrl]);
+    const loadStep = async (u) => {
+      visited.add(u);
+      const pg = await fetchPageHtml(u);
+      const doc = parseHtml(pg.html);
+      const finalUrl = cleanHref(pg.finalUrl, pg.finalUrl) || pg.finalUrl;
+      visited.add(finalUrl);
+      const content = extractStoryText(doc);
+      if (content.length < 80) throw new Error('Không bóc được nội dung chương.');
+      return { doc, url: finalUrl, content };
+    };
+    const back = [];
+    let prevUrl = findStepUrl(firstDoc, firstUrl, 'prev');
+    while (prevUrl && !visited.has(prevUrl) && back.length < 200) {
+      const st = await loadStep(prevUrl).catch((err) => { onLog(`⚠️ Không lấy được chương trước: ${err.message}`); return null; });
+      if (!st) break;
+      back.unshift(st);
+      prevUrl = findStepUrl(st.doc, st.url, 'prev');
+    }
+    const steps = [...back, { doc: firstDoc, url: firstUrl, content: firstBody }];
+    let nextUrl = findStepUrl(firstDoc, firstUrl, 'next');
+    while (nextUrl && !visited.has(nextUrl) && steps.length < hardCap) {
       try {
-        const pg = await fetchPageHtml(nextUrl);
-        const content = stripTagsToText(extractMainContentHtml(pg.html));
-        if (!content || content.length < 80) break;
-        const chTitle = extractTitle(pg.html) || `Chapter ${chapters.length + 1}`;
-        chapters.push({ index: chapters.length + 1, title: chTitle, url: pg.finalUrl, content });
-        nextUrl = detectNextPageUrl(pg.html, pg.finalUrl);
+        const st = await loadStep(nextUrl);
+        steps.push(st);
+        nextUrl = findStepUrl(st.doc, st.url, 'next');
       } catch (err) {
-        if (err.code === 'BLOCKED') break;
+        onLog(`⚠️ Dừng ở chương ${steps.length}, chương sau lỗi: ${err.message}`);
         break;
       }
     }
-    if (nextUrl && chapters.length >= hardCap) {
+    if (nextUrl && !visited.has(nextUrl) && steps.length >= hardCap) {
       onLog(`ℹ️ Truyện còn chương tiếp — đã tự dừng ở tối đa ${hardCap} chương đầu.`);
     }
+    chapters = steps.slice(0, hardCap).map((st, i) => ({
+      index: i + 1,
+      title: labelOf(st.doc, steps.length === 1 ? storyTitle : `Chapter ${i + 1}: ${storyTitle}`),
+      url: st.url,
+      sourceH1: pageH1(st.doc),
+      content: st.content,
+    }));
+    if (chapters.length > 1) onLog(`Trang không có mục lục — lần theo nút Next được ${chapters.length} chương.`);
   }
 
-  const totalChars = chapters.reduce((s, c) => s + (c.content?.length || 0), 0);
+  const missingChapters = chapters.filter((c) => !c.content).map((c) => c.index);
+  if (missingChapters.length === chapters.length) throw new Error(chapters[0]?.error || 'Không cào được chương nào.');
+  const totalChars = chapters.reduce((s, c) => s + c.content.length, 0);
   const result = {
     sourceUrl: targetUrl,
     finalUrl: first.finalUrl,
     title: storyTitle,
     chapterCount: chapters.length,
+    missingChapters,
     totalChars,
     scrapedAt: new Date().toISOString(),
-    preview: (chapters[0]?.content || '').slice(0, 600),
+    preview: (chapters.find((c) => c.content)?.content || '').slice(0, 600),
     chapters,
   };
 
@@ -423,18 +549,18 @@ export async function scrapeStoryUrl({
     const jsonPath = path.join(outDir, `${safeSlug}.json`);
     const txtPath = path.join(outDir, `${safeSlug}.txt`);
     fs.writeFileSync(jsonPath, JSON.stringify(result, null, 2), 'utf8');
-    const txtContent = [
+    fs.writeFileSync(txtPath, [
       `# ${storyTitle}`,
       `Nguồn: ${first.finalUrl}`,
       `Số chương: ${chapters.length}`,
       '',
-      ...chapters.map((c) => `## ${c.title}\n${c.url}\n\n${c.content}\n`),
-    ].join('\n');
-    fs.writeFileSync(txtPath, txtContent, 'utf8');
+      ...chapters.map((c) => `## ${c.title}\n${c.url}\n\n${c.content || `[THIẾU CHƯƠNG NÀY: ${c.error}]`}\n`),
+    ].join('\n'), 'utf8');
     result.jsonPath = jsonPath;
     result.txtPath = txtPath;
   }
 
-  onLog(`✅ Đã cào xong "${storyTitle}" (${chapters.length} chương, ${totalChars.toLocaleString()} ký tự).`);
+  if (missingChapters.length) onLog(`⚠️ "${storyTitle}" THIẾU chương ${missingChapters.join(', ')}: ${chapters[missingChapters[0] - 1].error}`);
+  else onLog(`✅ Đã cào xong "${storyTitle}" (${chapters.length} chương, ${totalChars.toLocaleString()} ký tự).`);
   return result;
 }

@@ -12,67 +12,6 @@ import { resolveWhisper, listWhisperModels, transcribeVideo } from './subtitles.
 import { scrapeStoryUrl } from './scraper.mjs';
 import { openTtcLogin, autoLoginTtcStudio, fetchTtcWebsites, getTtcStatus, getTtcQueueStatus, closeSharedTtcContext, cancelPendingTtcTasks, discoverChapterUrlsForTtc, publishToTtcStudio } from './ttc_publisher.mjs';
 import { openFbLogin, getFbStatus, extractLinkFromReelComments, cancelPendingFbTasks } from './fb_comments.mjs';
-import {
-  isPosterAvailable,
-  validPosterName,
-  loadPosterAccounts,
-  savePosterAccounts,
-  listPosterAccounts,
-  getPageCheckReport,
-  getAccountSheetProgress,
-  getPageDispatchStatuses,
-  getSavedPagesForAccount,
-  savePagesForAccount,
-  importPagesFromSheet,
-  importPagesFromVia,
-  writeQueueCsv,
-  writeCheckPagesCsv,
-  spawnPosterWorker,
-  stopPosterWorker,
-  stopAllPosterWorkers,
-  resetPosterSheetState,
-  wipePosterAccountData,
-  openPosterLogin,
-  openPosterExtensions,
-  openPosterNormalChrome,
-  loadLastBatches,
-  loadBlockedPages,
-  getBlockedPageKeys,
-  normPageKey,
-  addBlockedPages,
-  removeBlockedPage,
-  clearAllBlockedPages,
-  recordPostedHistory,
-  getPagePostedHistory,
-  getPostedHistoryStats,
-  deletePostedHistoryItem,
-  loadPreviousPairsForAccount,
-  scanPageReels,
-} from './fb_poster_bridge.mjs';
-
-const fbLogsBuffer = [];
-function pushFbLog(name, text, level = 'info') {
-  const clean = String(text || '').trim();
-  if (!clean) return;
-  const entry = {
-    ts: new Date().toLocaleTimeString('vi-VN', { hour12: false }),
-    name,
-    text: clean,
-    level,
-  };
-  fbLogsBuffer.push(entry);
-  if (fbLogsBuffer.length > 500) fbLogsBuffer.shift();
-  broadcast('fb_log', entry);
-  pushLog(clean, level === 'error' ? 'error' : (level === 'warn' ? 'warn' : 'info'), `POSTER:${name}`);
-  // Refresh live VIA counters whenever a row finishes/skips/errors
-  if (/hoàn tất dòng|đã đăng xong|bỏ qua dòng|lỗi dòng|dừng do lỗi|exit \d|hoàn tất \[/i.test(clean)) {
-    try { broadcastFbStatus(); } catch {}
-  }
-}
-function broadcastFbStatus(list) {
-  broadcast('fb_status', list || listPosterAccounts());
-}
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3457);
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -92,10 +31,8 @@ const ALLOWED_UPDATE_FILES = [
   'exporter.mjs',
   'ttc_publisher.mjs',
   'fb_comments.mjs',
-  'fb_poster_bridge.mjs',
   'ui/index.html',
   'Start_ReelStudio.bat',
-  'fb-reel-poster/post_reels.mjs',
 ];
 
 function loadLocalVersion() {
@@ -110,9 +47,6 @@ function loadLocalVersion() {
 }
 
 function resolveUpdateTarget(rel) {
-  if (rel === 'fb-reel-poster/post_reels.mjs') {
-    return path.resolve(__dirname, '..', 'fb-reel-poster', 'post_reels.mjs');
-  }
   return path.join(__dirname, rel);
 }
 
@@ -360,6 +294,98 @@ function checkScrapedJsonComplete(jsonPath) {
   }
 }
 
+// Bản cào chỉ được dùng lại khi chắc còn đúng: do bộ cào mới tạo, đủ chương, và mới cào
+// gần đây (nhiều trang đăng dần từng phần, bản cũ sẽ thiếu chương). Bài dán tay luôn giữ.
+const SCRAPE_FRESH_MS = 3 * 60 * 60 * 1000;
+function readTrustedScrape(jsonPath, sourceUrl = '', maxAgeMs = SCRAPE_FRESH_MS) {
+  if (!checkScrapedJsonComplete(jsonPath).ok) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8').replace(/^\uFEFF/, ''));
+    if (data.manualPasted) return data;
+    if (!Array.isArray(data.missingChapters) || data.missingChapters.length > 0) return null;
+    const age = Date.now() - Date.parse(data.scrapedAt || '');
+    if (!(age >= 0 && age < maxAgeMs)) return null;
+    const want = normStoryUrlForReuse(sourceUrl);
+    if (want && ![data.sourceUrl, data.finalUrl].some((u) => normStoryUrlForReuse(u) === want)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+const toScrapedMeta = (sc) => ({
+  title: sc.title,
+  chapterCount: sc.chapterCount,
+  totalChars: sc.totalChars,
+  preview: sc.preview,
+  jsonPath: sc.jsonPath,
+  txtPath: sc.txtPath,
+});
+
+/**
+ * Chuẩn bị dữ liệu trước khi đăng TTC: link chương và nội dung chương phải đến từ CÙNG một
+ * bản cào. Bản cũ/thiếu thì cào lại. rescraped != null khi có bản cào mới cần lưu vào job.
+ */
+async function prepareStoryForTtc({ startUrl, scraped, maxChapters, outDir, slug, onLog }) {
+  const fromData = (data, jsonPath) => ({
+    chapterUrls: data.manualPasted ? [] : data.chapters.map((c) => unwrapRedirectUrl(c.url || '')).filter((u) => /^https:\/\//i.test(u)),
+    skipUrlImport: Boolean(data.manualPasted),
+    storyTitle: data.title || '',
+    scrapedJsonPath: jsonPath,
+    rescraped: null,
+  });
+  const viaDiscovery = async () => ({
+    chapterUrls: await discoverChapterUrlsForTtc({ startUrl, maxChapters, onLog }),
+    skipUrlImport: false,
+    storyTitle: scraped?.title || '',
+    scrapedJsonPath: scraped?.jsonPath || '',
+    rescraped: null,
+  });
+  const cached = readTrustedScrape(scraped?.jsonPath, startUrl);
+  if (cached) {
+    const ready = fromData(cached, scraped.jsonPath);
+    if (ready.skipUrlImport || ready.chapterUrls.length === cached.chapters.length) return ready;
+  }
+  if (!/treeiq\.biz/i.test(startUrl)) {
+    if (scraped?.jsonPath) onLog('🔄 Bản cào đang lưu đã cũ hoặc thiếu chương — cào lại trước khi đăng để đủ và đúng chương.');
+    let sc;
+    try {
+      sc = await scrapeStoryUrl({ url: startUrl, maxChapters, outDir, slug, onLog });
+    } catch (err) {
+      // Không cào lại được: dùng bản đủ chương đã có; chưa từng có bản nào thì để TTC tự nạp link.
+      const older = readTrustedScrape(scraped?.jsonPath, startUrl, Infinity);
+      if (older) {
+        onLog(`⚠️ Không cào lại được (${err.message}) — dùng bản đã cào trước đó (${older.chapters.length} chương).`);
+        return fromData(older, scraped.jsonPath);
+      }
+      if (scraped?.jsonPath) throw err;
+      return viaDiscovery();
+    }
+    if (sc.missingChapters.length > 0) {
+      throw new Error(`Bản cào thiếu chương ${sc.missingChapters.join(', ')} — chưa đăng để tránh truyện bị hụt chương. Hãy bấm "Cào" lại.`);
+    }
+    const ready = fromData(sc, sc.jsonPath);
+    if (ready.chapterUrls.length === sc.chapters.length) return { ...ready, rescraped: toScrapedMeta(sc) };
+  }
+  return viaDiscovery();
+}
+
+function applyScrapedToJob(job, reel, meta) {
+  if (!meta) return;
+  reel.scraped = { ...meta };
+  reel.scrapeStatus = 'done';
+  reel.scrapeError = '';
+  for (const it of (job.items || [])) {
+    if (it.reelUrl !== reel.url) continue;
+    it.scrapedTitle = meta.title;
+    it.chapterCount = meta.chapterCount;
+    it.scrapedJsonPath = meta.jsonPath;
+    it.scrapedTxtPath = meta.txtPath;
+  }
+}
+
+const scrapeDirOf = (job) => path.join(job.jobOutDir || path.join(job.outputDir || OUTPUTS_DIR, job.id), 'scraped');
+
 function findReusableCompletedReel(currentJobId, reelUrl, sourceUrl, preloadedJobs = null) {
   const targetReelId = extractReelIdFromUrl(reelUrl);
   const targetSrcNorm = normStoryUrlForReuse(sourceUrl);
@@ -379,7 +405,6 @@ function findReusableCompletedReel(currentJobId, reelUrl, sourceUrl, preloadedJo
       const jsonCheck = (r.scrapeStatus === 'done' && r.scraped?.jsonPath)
         ? checkScrapedJsonComplete(r.scraped.jsonPath)
         : { ok: false, count: 0 };
-      const hasScrapedFile = jsonCheck.ok;
       const chapCount = Number(r.scraped?.chapterCount || jsonCheck.count || 0);
       const ttcPubCnt = Number(r.ttcPublishedCount || 0);
       const isKnownPartialTtc = Boolean(
@@ -388,6 +413,8 @@ function findReusableCompletedReel(currentJobId, reelUrl, sourceUrl, preloadedJo
         || (ttcPubCnt > 0 && chapCount >= 2 && ttcPubCnt < chapCount)
       );
       const hasChap = Boolean(r.chap1Url && /^https?:\/\//i.test(r.chap1Url) && !isKnownPartialTtc);
+      // Truyện đã đăng xong thì giữ; chưa đăng được thì chỉ dùng lại bản cào còn mới.
+      const hasScrapedFile = jsonCheck.ok && (hasChap || Boolean(readTrustedScrape(r.scraped.jsonPath, sourceUrl)));
       if (!hasScrapedFile && !hasChap) continue;
       return {
         jobId: j.id,
@@ -466,8 +493,7 @@ function findAndUpdateItem(itemId, updater) {
     const ji = (j.items || []).findIndex((x) => x.itemId === itemId);
     if (ji >= 0) {
       const res = updater(j.items[ji], j.items, ji);
-      saveJobs(jobs);
-      broadcast('job', j);
+      saveJobs(jobs, j);
       return { source: 'job', job: j, result: res };
     }
   }
@@ -714,55 +740,326 @@ function loadPresets() {
   return loadJson(PRESETS_FILE, []);
 }
 
+// ================= KHO JOB =================
+// Mọi job nằm trong bộ nhớ, một bản duy nhất dùng chung, nên các job chạy song song
+// không ghi đè lên nhau. Khi có thay đổi chỉ đúng các trường vừa đổi được ghi nối vào
+// jobs.wal.jsonl và gửi ra giao diện. jobs.json (định dạng cũ) được gộp lại định kỳ.
+const JOBS_WAL_FILE = path.join(__dirname, 'jobs.wal.jsonl');
+const MAX_JOBS = 50;
+const JOB_TICK_MS = 500;
+const WAL_COMPACT_BYTES = 8 * 1024 * 1024;
+const WAL_COMPACT_IDLE_MS = 5000;
+
+const jobStore = {
+  list: null, // các job đang sống
+  base: new Map(), // jobId -> bản chụp trường đã ghi lần cuối
+  snaps: new WeakMap(), // mảng do loadJobs trả ra -> các job có trong đó lúc đọc
+  detached: new WeakSet(), // bản job của lượt chạy đã bị hủy
+  dirty: new Set(),
+  orderDirty: false,
+  writable: false, // chỉ ghi khi server này giữ được cổng (mở tool 2 lần không phá dữ liệu)
+  timer: null,
+  idleTimer: null,
+  pendingLines: [],
+  walBytes: 0,
+  compactAfter: 0,
+  warned: false,
+};
+
+const fieldKey = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : v);
+const isGone = (v) => v === undefined || typeof v === 'function';
+
+// So sánh object với bản chụp (Map), cập nhật bản chụp và trả về phần khác nhau.
+function diffFields(obj, seen, skip) {
+  let set = null;
+  let del = null;
+  for (const k of Object.keys(obj)) {
+    if (skip && skip.has(k)) continue;
+    const v = obj[k];
+    if (isGone(v)) continue;
+    const key = fieldKey(v);
+    if (!seen.has(k) || !Object.is(seen.get(k), key)) {
+      (set ||= {})[k] = v;
+      seen.set(k, key);
+    }
+  }
+  for (const k of seen.keys()) {
+    if (isGone(obj[k])) { (del ||= []).push(k); }
+  }
+  if (del) for (const k of del) seen.delete(k);
+  return set || del ? [set || {}, del || []] : null;
+}
+
+const JOB_ROWS = ['reels', 'items'];
+const JOB_ROW_SKIP = new Set(JOB_ROWS);
+
+function diffJob(job) {
+  let b = jobStore.base.get(job.id);
+  const isNew = !b;
+  if (isNew) {
+    b = { head: new Map(), reels: [], items: [] };
+    jobStore.base.set(job.id, b);
+  }
+  const patch = { id: job.id };
+  let changed = false;
+  const h = diffFields(job, b.head, JOB_ROW_SKIP);
+  if (h) { patch.head = h; changed = true; }
+  for (const name of JOB_ROWS) {
+    const rows = Array.isArray(job[name]) ? job[name] : [];
+    const seen = b[name];
+    const out = [];
+    const oldLen = seen.length;
+    seen.length = Math.min(seen.length, rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      if (!seen[i]) seen[i] = new Map();
+      const d = diffFields(rows[i] || {}, seen[i], null);
+      if (d) out.push([i, d[0], d[1]]);
+    }
+    if (out.length || oldLen !== rows.length) { patch[name] = { n: rows.length, rows: out }; changed = true; }
+  }
+  if (isNew) return { full: job };
+  return changed ? patch : null;
+}
+
+function applyFields(obj, set, del) {
+  Object.assign(obj, set);
+  for (const k of del || []) delete obj[k];
+}
+
+function applyJobPatch(job, p) {
+  if (p.head) applyFields(job, p.head[0], p.head[1]);
+  for (const name of JOB_ROWS) {
+    if (!p[name]) continue;
+    const rows = Array.isArray(job[name]) ? job[name] : (job[name] = []);
+    rows.length = Math.min(rows.length, p[name].n);
+    for (const [i, set, del] of p[name].rows) {
+      if (!rows[i]) rows[i] = {};
+      applyFields(rows[i], set, del);
+    }
+  }
+}
+
+const jobsFileMark = () => {
+  try { const st = fs.statSync(JOBS_FILE); return `${st.size}:${Math.floor(st.mtimeMs)}`; } catch { return 'none'; }
+};
+
+function openJobStore() {
+  if (jobStore.list) return jobStore.list;
+  let list = [];
+  if (fs.existsSync(JOBS_FILE)) {
+    const raw = fs.readFileSync(JOBS_FILE, 'utf8').replace(/^\uFEFF/, '');
+    try {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data)) list = data.filter((j) => j && j.id);
+      else throw new Error('jobs.json không phải danh sách');
+    } catch (err) {
+      // File hỏng: giữ lại một bản để cứu, không ghi đè mất dữ liệu.
+      const bad = path.join(__dirname, `jobs.hong-${Date.now()}.json`);
+      try { fs.copyFileSync(JOBS_FILE, bad); } catch {}
+      console.error(`[JOBS] jobs.json bị hỏng (${err?.message || err}) — đã giữ bản gốc tại ${bad}`);
+    }
+  }
+  // Phát lại các thay đổi chưa kịp gộp (tool bị tắt ngang / mất điện).
+  if (fs.existsSync(JOBS_WAL_FILE)) {
+    try {
+      const lines = fs.readFileSync(JOBS_WAL_FILE, 'utf8').split('\n');
+      let head = null;
+      try { head = JSON.parse(lines[0]); } catch {}
+      if (head && head.base === jobsFileMark()) {
+        const byId = new Map(list.map((j) => [j.id, j]));
+        for (const line of lines.slice(1)) {
+          if (!line) continue;
+          let p;
+          try { p = JSON.parse(line); } catch { break; } // dòng cuối ghi dở
+          if (p.full) byId.set(p.full.id, p.full);
+          else if (p.order) {
+            const next = new Map();
+            for (const id of p.order) if (byId.has(id)) next.set(id, byId.get(id));
+            byId.clear();
+            for (const [id, j] of next) byId.set(id, j);
+          } else if (byId.has(p.id)) applyJobPatch(byId.get(p.id), p);
+        }
+        list = [...byId.values()];
+      }
+    } catch (err) {
+      console.error('[JOBS] Không đọc được jobs.wal.jsonl:', err?.message || err);
+    }
+  }
+  jobStore.list = list;
+  for (const j of list) diffJob(j); // chụp trạng thái ban đầu
+  return list;
+}
+
 function loadJobs() {
-  return loadJson(JOBS_FILE, []);
+  const arr = [...openJobStore()];
+  jobStore.snaps.set(arr, new Map(arr.map((j) => [j.id, j])));
+  return arr;
 }
 
-function saveJobs(jobs) {
-  // Keep latest 50 jobs
-  saveJson(JOBS_FILE, jobs.slice(0, 50));
+const getLiveJob = (id) => openJobStore().find((j) => j.id === id) || null;
+
+// Ghi nhận danh sách job. Chỉ thêm/xóa/sắp xếp đúng như bên gọi đã làm; job được thêm
+// hoặc xóa bởi nơi khác trong lúc đó vẫn được giữ nguyên. Truyền onlyJob nếu biết job nào đổi.
+function saveJobs(jobs, onlyJob = null) {
+  const live = openJobStore();
+  const snap = jobStore.snaps.get(jobs) || new Map(live.map((j) => [j.id, j]));
+  const liveById = new Map(live.map((j) => [j.id, j]));
+  const given = new Set();
+  const next = [];
+  for (const j of jobs) {
+    if (!j || !j.id || given.has(j.id)) continue;
+    given.add(j.id);
+    const cur = liveById.get(j.id);
+    if (!cur) {
+      if (!snap.has(j.id) && !jobStore.detached.has(j)) next.push(j); // job mới; còn lại là job đã bị xóa
+      continue;
+    }
+    const replaced = j !== cur && snap.get(j.id) !== j && !jobStore.detached.has(j);
+    next.push(replaced ? j : cur);
+  }
+  const others = live.filter((j) => !given.has(j.id) && !snap.has(j.id));
+  let merged = [...others, ...next];
+  if (merged.length > MAX_JOBS) {
+    let extra = merged.length - MAX_JOBS;
+    merged = merged.reverse().filter((j) => !(extra > 0 && !activeJobs.has(j.id) && extra--)).reverse();
+  }
+  if (merged.length !== live.length || merged.some((j, i) => j.id !== live[i].id)) jobStore.orderDirty = true;
+  const keep = new Set(merged.map((j) => j.id));
+  for (const id of [...jobStore.base.keys()]) if (!keep.has(id)) jobStore.base.delete(id);
+  jobStore.list = merged;
+  if (onlyJob) touchJob(onlyJob);
+  else for (const j of merged) jobStore.dirty.add(j.id);
+  for (const j of merged) if (!jobStore.base.has(j.id)) jobStore.dirty.add(j.id);
+  scheduleJobTick();
 }
 
-const _jobBroadcastState = new Map(); // jobId -> { lastAt, timer, pendingData }
-function flushJobBroadcast(jobId, data) {
-  const st = _jobBroadcastState.get(jobId);
-  if (st?.timer) { clearTimeout(st.timer); st.timer = null; }
-  if (st) { st.lastAt = Date.now(); st.pendingData = null; }
-  else _jobBroadcastState.set(jobId, { lastAt: Date.now(), timer: null, pendingData: null });
+function touchJob(job) {
+  if (!job || jobStore.detached.has(job) || !getLiveJob(job.id)) return;
+  jobStore.dirty.add(job.id);
+  scheduleJobTick();
+}
+
+// Khi hủy job: tách bản đang dùng ra, để tác vụ cũ kết thúc trễ không ghi vào lượt chạy sau.
+function detachLiveJob(id) {
+  const i = openJobStore().findIndex((j) => j.id === id);
+  if (i < 0) return;
+  const old = jobStore.list[i];
+  jobStore.list = [...jobStore.list];
+  jobStore.list[i] = JSON.parse(JSON.stringify(old));
+  jobStore.detached.add(old);
+  jobStore.dirty.add(id);
+  scheduleJobTick();
+}
+
+function scheduleJobTick() {
+  if (jobStore.timer) return;
+  jobStore.timer = setTimeout(() => { jobStore.timer = null; runJobTick(); }, JOB_TICK_MS);
+  jobStore.timer.unref?.();
+}
+
+function runJobTick() {
+  const ids = [...jobStore.dirty];
+  jobStore.dirty.clear();
+  const byId = new Map(openJobStore().map((j) => [j.id, j]));
+  for (const id of ids) {
+    const job = byId.get(id);
+    if (!job) continue;
+    const p = diffJob(job);
+    if (!p) continue;
+    jobStore.pendingLines.push(JSON.stringify(p));
+    sendJobChange(job, p);
+  }
+  if (jobStore.orderDirty) {
+    jobStore.orderDirty = false;
+    jobStore.pendingLines.push(JSON.stringify({ order: jobStore.list.map((j) => j.id) }));
+  }
+  writeJobWal();
+}
+
+function writeJobWal() {
+  if (!jobStore.writable || jobStore.pendingLines.length === 0) return;
+  try {
+    const head = jobStore.walBytes === 0 ? `${JSON.stringify({ base: jobsFileMark() })}\n` : '';
+    const text = `${head}${jobStore.pendingLines.join('\n')}\n`;
+    if (head) fs.writeFileSync(JOBS_WAL_FILE, text, 'utf8');
+    else fs.appendFileSync(JOBS_WAL_FILE, text, 'utf8');
+    jobStore.walBytes += Buffer.byteLength(text);
+    jobStore.pendingLines = [];
+    jobStore.warned = false;
+  } catch (err) {
+    // Ổ đầy / file bị khóa: giữ lại trong bộ nhớ và thử lại.
+    if (!jobStore.warned) {
+      jobStore.warned = true;
+      pushLog(`⚠️ Chưa ghi được dữ liệu job, sẽ thử lại: ${err?.message || err}`, 'warn', 'JOBS');
+    }
+    setTimeout(writeJobWal, 3000).unref?.();
+    return;
+  }
+  if (jobStore.walBytes > WAL_COMPACT_BYTES && Date.now() > jobStore.compactAfter) compactJobs();
+  else {
+    clearTimeout(jobStore.idleTimer);
+    jobStore.idleTimer = setTimeout(compactJobs, WAL_COMPACT_IDLE_MS);
+    jobStore.idleTimer.unref?.();
+  }
+}
+
+// Gộp toàn bộ vào jobs.json (ghi file tạm rồi đổi tên, không bao giờ để file dở dang).
+function compactJobs() {
+  if (!jobStore.writable || !jobStore.list) return;
+  clearTimeout(jobStore.idleTimer);
+  const tmp = `${JOBS_FILE}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(jobStore.list, null, 1), 'utf8');
+    fs.renameSync(tmp, JOBS_FILE);
+    try { fs.rmSync(JOBS_WAL_FILE, { force: true }); } catch {}
+    jobStore.walBytes = 0;
+    jobStore.pendingLines = [];
+  } catch (err) {
+    jobStore.compactAfter = Date.now() + 30000;
+    console.error('[JOBS] Chưa gộp được jobs.json, thay đổi vẫn nằm trong jobs.wal.jsonl:', err?.message || err);
+  }
+}
+
+process.on('exit', () => {
+  if (!jobStore.writable || !jobStore.list) return;
+  compactJobs();
+});
+
+// ---------- Gửi thay đổi job ra giao diện ----------
+const SSE_BUSY_BYTES = 1024 * 1024;
+
+function sendJobChange(job, patch) {
   if (sseClients.size === 0) return;
-  let payload;
-  try { payload = `event: job\ndata: ${JSON.stringify(data)}\n\n`; } catch { return; }
+  const payload = patch.full
+    ? `event: job\ndata: ${JSON.stringify(job)}\n\n`
+    : `event: job_patch\ndata: ${JSON.stringify(patch)}\n\n`;
   for (const res of sseClients) {
     try {
-      // Backpressure guard: NEVER buffer unbounded 5MB+ job frames inside Node heap for slow tabs!
       if (res.destroyed || res.writableEnded) { sseClients.delete(res); continue; }
-      if (data?.status === 'running' && res.writableLength > 512 * 1024) continue;
+      // Tab nhận chậm: bỏ các bản vá, khi thông lại thì gửi bản đầy đủ mới nhất một lần.
+      if (res._staleJobs || res.writableLength > SSE_BUSY_BYTES) {
+        if (!res._staleJobs) {
+          res._staleJobs = new Set();
+          res.once('drain', () => {
+            const stale = res._staleJobs;
+            res._staleJobs = null;
+            for (const id of stale) {
+              const j = getLiveJob(id);
+              if (j) res.write(`event: job\ndata: ${JSON.stringify(j)}\n\n`);
+            }
+          });
+        }
+        res._staleJobs.add(job.id);
+        continue;
+      }
       res.write(payload);
     } catch { sseClients.delete(res); }
   }
 }
 
 function broadcast(event, data) {
+  if (event === 'job') { touchJob(data); return; }
   if (sseClients.size === 0) return;
-  if (event === 'job' && data?.id) {
-    const isFinal = data.status && data.status !== 'running';
-    const itemCount = Array.isArray(data.items) ? data.items.length : 0;
-    const minGapMs = itemCount > 100 ? 3500 : (itemCount > 40 ? 2000 : 800);
-    const st = _jobBroadcastState.get(data.id);
-    if (isFinal || !st || Date.now() - st.lastAt >= minGapMs) {
-      flushJobBroadcast(data.id, data);
-      return;
-    }
-    st.pendingData = data;
-    if (!st.timer) {
-      const waitMs = Math.max(150, minGapMs - (Date.now() - st.lastAt));
-      st.timer = setTimeout(() => {
-        if (st.pendingData) flushJobBroadcast(data.id, st.pendingData);
-      }, waitMs);
-      st.timer.unref?.();
-    }
-    return;
-  }
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of sseClients) {
     try {
@@ -909,6 +1206,31 @@ function killProc(proc) {
   }
 }
 
+// Video nào đang được render bởi ai. Tránh hai nơi cùng render một video (pipeline và "render bù").
+const renderClaims = new Map(); // itemId -> chủ (coi như trống nếu chủ đã bị hủy)
+function claimRender(itemId, owner) {
+  const cur = renderClaims.get(itemId);
+  if (cur && cur !== owner && !cur.cancelled) return false;
+  renderClaims.set(itemId, owner);
+  return true;
+}
+function releaseRender(itemId, owner) {
+  if (renderClaims.get(itemId) === owner) renderClaims.delete(itemId);
+}
+
+// Video Facebook đã xóa / riêng tư / không còn: bỏ khỏi job. Lỗi khác (mất mạng, thiếu yt-dlp,
+// đầy ổ...) thì giữ lại, vì đó không phải lỗi của link và chạy lại có thể tải được.
+const VIDEO_GONE = /no video found|not available|unavailable|isn.t available|private|been (?:removed|deleted)|no longer (?:available|exists)|HTTP Error (?:404|410)|unsupported url/i;
+const isVideoGone = (msg) => VIDEO_GONE.test(String(msg || ''));
+
+// Dòng reel chỉ đánh dấu "removed" (giữ nguyên vị trí vì các tác vụ khác đang dùng số thứ tự),
+// còn video của nó thì gỡ hẳn khỏi danh sách.
+function dropDeadReel(job, reel) {
+  reel.status = 'removed';
+  reel.scrapeStatus = 'skipped';
+  job.items = (job.items || []).filter((it) => it.reelUrl !== reel.url);
+}
+
 async function runPipelineJob(jobId, { isResume = false } = {}) {
   const jobs = loadJobs();
   const job = jobs.find((j) => j.id === jobId);
@@ -938,31 +1260,8 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     .map((pid) => allPresets.find((p) => p.id === pid))
     .filter(Boolean);
 
-  let _lastPersistAt = 0;
-  let _persistTimer = null;
-  const doPersistNow = () => {
-    if (_persistTimer) { clearTimeout(_persistTimer); _persistTimer = null; }
-    _lastPersistAt = Date.now();
-    const idx = jobs.findIndex((j) => j.id === jobId);
-    if (idx >= 0) jobs[idx] = job;
-    saveJobs(jobs);
-    broadcast('job', job);
-  };
-  const persistJob = (force = false) => {
-    if (ctrl.cancelled) return;
-    const isFinal = force || (job.status && job.status !== 'running');
-    const minWriteMs = (job.items?.length || 0) > 100 ? 3500 : 1200;
-    if (isFinal || Date.now() - _lastPersistAt >= minWriteMs) {
-      doPersistNow();
-      return;
-    }
-    if (!_persistTimer) {
-      _persistTimer = setTimeout(() => {
-        if (!ctrl.cancelled) doPersistNow();
-      }, Math.max(200, minWriteMs - (Date.now() - _lastPersistAt)));
-      _persistTimer.unref?.();
-    }
-    broadcast('job', job);
+  const persistJob = () => {
+    if (!ctrl.cancelled) touchJob(job);
   };
 
   const reelCache = new Map();
@@ -1059,10 +1358,12 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
         break;
       }
       if (item.status === 'done' && item.outputPath && fs.existsSync(item.outputPath)) continue;
+      if (!claimRender(item.itemId, ctrl)) continue;
       const preset = selectedPresets.find((p) => p.id === item.presetId);
       if (!preset) {
         item.status = 'error';
         item.error = 'Không tìm thấy Preset.';
+        releaseRender(item.itemId, ctrl);
         persistJob();
         continue;
       }
@@ -1142,6 +1443,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
           pushLog(`❌ Lỗi render ${outName}: ${item.error}`, 'error', jobId);
         }
       }
+      releaseRender(item.itemId, ctrl);
       persistJob();
     }
   };
@@ -1171,6 +1473,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
       const i = dlCursor++;
       if (i >= job.reels.length) break;
       const reel = job.reels[i];
+      if (reel.status === 'removed') continue;
       if (isResume && reel.status === 'downloaded' && reel.meta?.videoPath && fs.existsSync(reel.meta.videoPath)) {
         reelCache.set(reel.url, reel.meta);
         continue;
@@ -1178,13 +1481,24 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
       reel.status = 'downloading';
       persistJob();
       try {
-        const dl = await downloadReel({
+        const tryDownload = () => downloadReel({
           url: reel.url,
           outDir: path.join(DOWNLOADS_DIR, jobId),
           cookiesPath: settings.cookiesPath || '',
           onLog: (m) => pushLog(m, 'info', `REEL#${i + 1}`),
           onChild: (child) => ctrl.children.add(child),
         });
+        let dl;
+        try {
+          dl = await tryDownload();
+        } catch (firstErr) {
+          if (ctrl.cancelled || /yt-dlp trên máy/i.test(String(firstErr?.message))) throw firstErr;
+          pushLog(`↻ Tải lỗi, thử lại lần nữa sau 4 giây...`, 'warn', `REEL#${i + 1}`);
+          await new Promise((r) => setTimeout(r, 4000));
+          if (ctrl.cancelled) throw firstErr;
+          dl = await tryDownload();
+        }
+        reel.error = '';
         reel.status = 'downloaded';
         reel.meta = dl;
         reel.sourceUrl = (dl.sourceUrls && dl.sourceUrls[0]) || '';
@@ -1207,6 +1521,12 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
       } catch (err) {
         reel.status = 'error';
         reel.error = err?.message || String(err);
+        if (!ctrl.cancelled && isVideoGone(reel.error)) {
+          dropDeadReel(job, reel);
+          pushLog(`🗑 Đã tự bỏ ${reel.url} khỏi danh sách: video không còn hoặc không xem được công khai.`, 'warn', `REEL#${i + 1}`);
+          persistJob();
+          continue;
+        }
         pushLog(`❌ Lỗi tải ${reel.url}: ${reel.error}`, 'error', `REEL#${i + 1}`);
         for (const item of job.items) {
           if (item.reelUrl === reel.url) {
@@ -1220,7 +1540,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
   };
   await Promise.all(Array.from({ length: dlConc }, () => runDownloadWorker()));
   const downloadedCount = job.reels.filter((r) => r.status === 'downloaded').length;
-  pushLog(`✅ [Bước 1/3] Hoàn tất tải video: ${downloadedCount}/${job.reels.length} thành công.`, 'info', jobId);
+  pushLog(`✅ [Bước 1/3] Hoàn tất tải video: ${downloadedCount}/${job.reels.length} thành công${job.reels.some((r) => r.status === 'removed') ? `, đã tự bỏ ${job.reels.filter((r) => r.status === 'removed').length} link không tải được` : ''}.`, 'info', jobId);
 
   // Step 2/3: Parallel Scrape (up to 8 workers + 6 chapters/story) overlapped with warm single-Chrome FIFO TTC publishing!
   if (!ctrl.cancelled && downloadedCount > 0) {
@@ -1291,6 +1611,10 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
                     item.sourceOrigin = reel.sourceOrigin;
                   }
                 }
+              } else {
+                reel.scrapeError = cmt.articleCount > 0
+                  ? `Đã quét ${cmt.articleCount} bình luận nhưng không thấy link truyện — hãy dán link thủ công.`
+                  : 'Facebook chưa tải được bình luận nào — bấm "Cmt" để quét lại, hoặc dán link thủ công.';
               }
             } catch (cmtErr) {
               if (cmtErr?.code === 'FB_AUTH_DEAD') {
@@ -1333,7 +1657,6 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
           }
         }
 
-        let scrapedChapterUrls = [];
         let skipTtcForReuse = false;
 
         const cfgCmsHost = String(settingsNowForReuse.cmsConfig?.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
@@ -1422,9 +1745,6 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
                 jsonPath: sc.jsonPath,
                 txtPath: sc.txtPath,
               };
-              scrapedChapterUrls = (sc.chapters || [])
-                .map((c) => unwrapRedirectUrl(c.url || ''))
-                .filter((u) => /^https:\/\//i.test(u));
               reel.scrapeError = '';
             } catch (scErr) {
               reel.scrapeStatus = isOwnPub ? 'done' : 'needs_manual';
@@ -1510,25 +1830,20 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
               const settingsNow = loadSettings();
               const cms = settingsNow.cmsConfig || {};
               const maxCh = Math.max(1, Math.min(20, Number(job.maxChapters || 20) || 20));
-              // TreeIQ (*.treeiq.biz) must go through TTC's dedicated TreeIQ widget first;
-              // non-TreeIQ sites reuse already-scraped chapter URLs to skip redundant network fetches!
-              const isTree = /treeiq\.biz/i.test(primarySrc);
-              let chUrls;
-              if (!isTree && scrapedChapterUrls.length > 0) {
-                const uniq = [...new Set(scrapedChapterUrls)];
-                chUrls = uniq.slice(0, Math.min(20, maxCh));
-                pushLog(`⚡ Dùng thẳng ${chUrls.length} link chương đã cào sẵn cho TTC Studio (bỏ qua quét lại).`, 'info', `TTC#${i + 1}`);
-              } else {
-                chUrls = await discoverChapterUrlsForTtc({
-                  startUrl: primarySrc,
-                  maxChapters: maxCh,
-                  onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
-                });
-              }
+              const prep = await prepareStoryForTtc({
+                startUrl: primarySrc,
+                scraped: reel.scraped,
+                maxChapters: maxCh,
+                outDir: path.join(jobOutDir, 'scraped'),
+                slug: extractReelIdFromUrl(reel.url) || `reel_${i + 1}`,
+                onLog: (m) => pushLog(m, 'info', `TTC#${i + 1}`),
+              });
+              if (prep.rescraped) { applyScrapedToJob(job, reel, prep.rescraped); persistJob(); }
               const pub = await publishToTtcStudio({
-                chapterUrls: chUrls,
-                storyTitle: reel.scraped?.title || '',
-                scrapedJsonPath: reel.scraped?.jsonPath || '',
+                chapterUrls: prep.chapterUrls,
+                skipUrlImport: prep.skipUrlImport,
+                storyTitle: prep.storyTitle,
+                scrapedJsonPath: prep.scrapedJsonPath,
                 portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
                 siteId: cms.siteId || '',
                 targetDomain: cms.domain || '',
@@ -1626,7 +1941,7 @@ async function runPipelineJob(jobId, { isResume = false } = {}) {
     : (waitingCount > 0 ? 'partial' : (doneItems.length > 0 ? (errCount > 0 ? 'partial' : 'done') : 'error'));
   job.finishedAt = new Date().toISOString();
   persistJob();
-  activeJobs.delete(jobId);
+  if (activeJobs.get(jobId) === ctrl) activeJobs.delete(jobId); // không xóa nhầm lượt chạy lại
   pushLog(`🏁 Job ${jobId} kết thúc (${doneItems.length}/${job.items.length} thành công${waitingCount ? `, ${waitingCount} chờ link báo` : ''}, ${errCount} lỗi).`, 'info', jobId);
 }
 
@@ -1648,18 +1963,28 @@ async function renderWaitingItemsForReel(jobId, reelIdx) {
   ));
   if (targets.length === 0) return 0;
 
+  const owner = { cancelled: false };
   const saveAndBroadcast = () => {
-    const all = loadJobs();
-    const pos = all.findIndex((x) => x.id === jobId);
-    if (pos >= 0) { all[pos] = job; saveJobs(all); }
-    broadcast('job', job);
+    const live = getLiveJob(jobId);
+    if (!live) return;
+    // Job vừa bị hủy/chạy lại: chép kết quả các video này sang bản đang dùng.
+    if (live !== job) {
+      for (const t of targets) {
+        if (t.status !== 'done') continue;
+        const cur = (live.items || []).find((x) => x.itemId === t.itemId);
+        if (cur) Object.assign(cur, t);
+      }
+    }
+    touchJob(live);
   };
 
   for (const item of targets) {
+    if (item.status === 'done' || !claimRender(item.itemId, owner)) continue;
     if (!item.sourceVideoPath && reel.meta?.videoPath) item.sourceVideoPath = reel.meta.videoPath;
     if (!item.sourceVideoPath || !fs.existsSync(item.sourceVideoPath)) {
       item.status = 'error';
       item.error = 'Không tìm thấy file video nguồn đã tải.';
+      releaseRender(item.itemId, owner);
       saveAndBroadcast();
       continue;
     }
@@ -1667,6 +1992,7 @@ async function renderWaitingItemsForReel(jobId, reelIdx) {
     if (!preset) {
       item.status = 'error';
       item.error = 'Không tìm thấy Preset.';
+      releaseRender(item.itemId, owner);
       saveAndBroadcast();
       continue;
     }
@@ -1731,6 +2057,7 @@ async function renderWaitingItemsForReel(jobId, reelIdx) {
       item.error = err?.message || String(err);
       pushLog(`❌ Lỗi render bù ${outName}: ${item.error}`, 'error', jobId);
     }
+    releaseRender(item.itemId, owner);
     saveAndBroadcast();
   }
 
@@ -1749,7 +2076,8 @@ async function renderWaitingItemsForReel(jobId, reelIdx) {
   const waitCnt = (job.items || []).filter((it) => it.status === 'waiting_article').length;
   const errCnt = (job.items || []).filter((it) => it.status === 'error').length;
   const pendCnt = (job.items || []).filter((it) => ['pending', 'queued_render', 'rendering'].includes(it.status)).length;
-  if (pendCnt === 0) {
+  // Pipeline còn chạy thì để pipeline tự chốt trạng thái job.
+  if (pendCnt === 0 && !activeJobs.has(jobId)) {
     job.status = waitCnt > 0 || errCnt > 0 ? 'partial' : (doneItems.length > 0 ? 'done' : 'error');
     job.finishedAt = new Date().toISOString();
   }
@@ -2047,9 +2375,6 @@ const server = http.createServer(async (req, res) => {
         for (const rel of filesToUpdate) {
           const tmpPath = path.join(tmpDir, rel);
           const dstPath = resolveUpdateTarget(rel);
-          if (rel === 'fb-reel-poster/post_reels.mjs' && !fs.existsSync(path.dirname(dstPath))) {
-            continue;
-          }
           fs.mkdirSync(path.dirname(dstPath), { recursive: true });
           fs.copyFileSync(tmpPath, dstPath);
           updatedFiles.push(rel);
@@ -2452,8 +2777,7 @@ const server = http.createServer(async (req, res) => {
 
       const jobs = loadJobs();
       jobs.unshift(job);
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
 
       // Start asynchronously
       runPipelineJob(jobId).catch((err) => {
@@ -2596,441 +2920,306 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, getFbStatus());
     }
 
-    // ================= INTEGRATED FB REEL POSTER APIs =================
-    if (req.method === 'GET' && p === '/api/poster/accounts') {
+    // ================= EXCHANGE APIs (Reel Studio <-> Standalone FB Poster) =================
+    const getStudioExchangePaths = () => {
+      const customDir = String(loadSettings()?.exchangeDir || '').trim();
+      const exchangeDir = customDir ? path.resolve(customDir) : path.resolve(__dirname, '..', 'reel-exchange');
+      return {
+        exchangeDir,
+        contentPackFile: path.join(exchangeDir, 'content-pack.json'),
+        postedReportFile: path.join(exchangeDir, 'posted-report.json'),
+      };
+    };
+
+    if (req.method === 'GET' && p === '/api/exchange/info') {
+      const ex = getStudioExchangePaths();
+      let packCount = 0;
+      let packExportedAt = null;
+      if (fs.existsSync(ex.contentPackFile)) {
+        try {
+          const j = JSON.parse(fs.readFileSync(ex.contentPackFile, 'utf8').replace(/^\uFEFF/, ''));
+          packCount = Array.isArray(j?.items) ? j.items.length : 0;
+          packExportedAt = j?.exportedAt || null;
+        } catch {}
+      }
+      let reportCount = 0;
+      let reportExportedAt = null;
+      if (fs.existsSync(ex.postedReportFile)) {
+        try {
+          const r = JSON.parse(fs.readFileSync(ex.postedReportFile, 'utf8').replace(/^\uFEFF/, ''));
+          reportCount = Array.isArray(r?.records) ? r.records.length : 0;
+          reportExportedAt = r?.exportedAt || null;
+        } catch {}
+      }
       return sendJson(res, 200, {
-        available: isPosterAvailable(),
-        accounts: listPosterAccounts(),
-        logs: fbLogsBuffer.slice(-200),
-        blockedPagesCount: loadBlockedPages().length,
-        ...getPostedHistoryStats(),
-        ...getPageDispatchStatuses(),
+        ...ex,
+        contentPackExists: fs.existsSync(ex.contentPackFile),
+        packCount,
+        packExportedAt,
+        postedReportExists: fs.existsSync(ex.postedReportFile),
+        reportCount,
+        reportExportedAt,
       });
     }
 
-    if (req.method === 'GET' && p === '/api/poster/blocked-pages') {
-      return sendJson(res, 200, { blocked: loadBlockedPages() });
-    }
-    if (req.method === 'POST' && p === '/api/poster/blocked-pages') {
-      const body = await readJsonBody(req);
-      const entries = Array.isArray(body.pages) ? body.pages : [];
-      const resBlk = addBlockedPages(entries, body.reason || 'Đã lọc/xóa');
-      broadcastFbStatus();
-      return sendJson(res, 200, { ok: true, ...resBlk });
-    }
-    if (req.method === 'DELETE' && p === '/api/poster/blocked-pages') {
-      const all = url.searchParams.get('all') === '1';
-      const pageUrl = url.searchParams.get('pageUrl') || '';
-      const resUnblk = all ? clearAllBlockedPages() : removeBlockedPage(pageUrl);
-      broadcastFbStatus();
-      return sendJson(res, 200, { ok: true, ...resUnblk });
-    }
-
-    if (req.method === 'GET' && p === '/api/poster/dispatch-statuses') {
-      return sendJson(res, 200, getPageDispatchStatuses());
-    }
-
-    if (req.method === 'POST' && p === '/api/poster/accounts') {
-      const body = await readJsonBody(req);
-      const name = String(body.name || '').trim();
-      if (!validPosterName(name)) {
-        return sendJson(res, 400, { error: 'Tên nick không hợp lệ (chỉ chữ, số, _, - và tối đa 32 ký tự).' });
-      }
-      const list = loadPosterAccounts();
-      const idx = list.findIndex((a) => a.name === name);
-      const prev = idx >= 0 ? list[idx] : {};
-      const next = {
-        ...prev,
-        name,
-        enabled: body.enabled !== undefined ? Boolean(body.enabled) : (prev.enabled !== false),
-        sheet: body.sheetUrl !== undefined ? String(body.sheetUrl).trim() : (prev.sheet || ''),
-        startRow: Number(body.startRow ?? prev.startRow ?? 3) || 3,
-        delaySeconds: Math.max(5, Number(body.delaySeconds ?? prev.delaySeconds ?? 60) || 60),
-        minHoursBetweenPosts: Math.max(0, Number(body.minHoursBetweenPosts ?? prev.minHoursBetweenPosts ?? 6)),
-        commentPrefix: body.commentPrefix !== undefined ? String(body.commentPrefix) : (prev.commentPrefix ?? 'NEXT PART :'),
-        skipUnavailable: body.skipUnavailable !== undefined ? Boolean(body.skipUnavailable) : (prev.skipUnavailable ?? true),
-      };
-      // Only overwrite proxy when user explicitly sends a new non-empty value or clearProxy: true
-      if (body.clearProxy) next.proxy = '';
-      else if (typeof body.proxy === 'string' && body.proxy.trim()) next.proxy = body.proxy.trim();
-
-      if (idx >= 0) list[idx] = next;
-      else list.push(next);
-      savePosterAccounts(list);
-      const out = listPosterAccounts();
-      broadcastFbStatus(out);
-      return sendJson(res, 200, { ok: true, accounts: out });
-    }
-
-    const posterDelMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)$/);
-    if (req.method === 'DELETE' && posterDelMatch) {
-      const name = decodeURIComponent(posterDelMatch[1]);
-      const cur = listPosterAccounts().find((a) => a.name === name);
-      if (!cur) return sendJson(res, 404, { error: 'Không tìm thấy nick.' });
-      if (cur.running) return sendJson(res, 409, { error: 'Hãy dừng nick trước khi xóa.' });
-      const list = loadPosterAccounts().filter((a) => a.name !== name);
-      savePosterAccounts(list);
-      const out = listPosterAccounts();
-      broadcastFbStatus(out);
-      return sendJson(res, 200, { ok: true, accounts: out });
-    }
-
-    const posterProgMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/progress$/);
-    if (req.method === 'GET' && posterProgMatch) {
-      const name = decodeURIComponent(posterProgMatch[1]);
-      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
-      return sendJson(res, 200, { name, ...getAccountSheetProgress(name) });
-    }
-
-    const posterPcMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/page-check$/);
-    if (req.method === 'GET' && posterPcMatch) {
-      const name = decodeURIComponent(posterPcMatch[1]);
-      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
-      return sendJson(res, 200, getPageCheckReport(name));
-    }
-
-    const posterPagesMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/pages$/);
-    if (posterPagesMatch && req.method === 'GET') {
-      const name = decodeURIComponent(posterPagesMatch[1]);
-      return sendJson(res, 200, { name, pages: getSavedPagesForAccount(name) });
-    }
-    if (posterPagesMatch && req.method === 'POST') {
-      const name = decodeURIComponent(posterPagesMatch[1]);
-      const body = await readJsonBody(req);
-      savePagesForAccount(name, body.pages || []);
-      const pages = getSavedPagesForAccount(name);
-      broadcastFbStatus();
-      return sendJson(res, 200, { ok: true, name, pages });
-    }
-
-    const posterImportMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/import-sheet-pages$/);
-    if (req.method === 'POST' && posterImportMatch) {
-      const name = decodeURIComponent(posterImportMatch[1]);
-      try {
-        const { pages, blockedSkipped } = await importPagesFromSheet(name);
-        broadcastFbStatus();
-        return sendJson(res, 200, { ok: true, name, count: pages.length, blockedSkipped, pages });
-      } catch (err) {
-        return sendJson(res, 400, { error: err?.message || String(err) });
-      }
-    }
-
-    const posterImportViaMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/import-via-pages$/);
-    if (req.method === 'POST' && posterImportViaMatch) {
-      const name = decodeURIComponent(posterImportViaMatch[1]);
-      try {
-        const rImp = await importPagesFromVia(name, {
-          onLog: (m) => pushFbLog(name, m, 'info'),
-        });
-        broadcastFbStatus();
-        return sendJson(res, 200, { ...rImp, name });
-      } catch (err) {
-        return sendJson(res, 400, { error: err?.message || String(err) });
-      }
-    }
-
-    if (req.method === 'POST' && p === '/api/poster/stop-all') {
-      const stopped = stopAllPosterWorkers();
-      pushFbLog('SYSTEM', `Đã gửi lệnh dừng ${stopped} nick đang chạy.`, 'warn');
-      broadcastFbStatus();
-      return sendJson(res, 200, { ok: true, stopped });
-    }
-
-    if (req.method === 'POST' && p === '/api/poster/run-all-sheets') {
+    if (req.method === 'POST' && p === '/api/exchange/export-pack') {
       const body = await readJsonBody(req).catch(() => ({}));
-      const namesFilter = Array.isArray(body.names) ? new Set(body.names.map(String)) : null;
-      const list = loadPosterAccounts();
-      const started = [];
-      const skipped = [];
-      for (const acc of list) {
-        if (namesFilter && !namesFilter.has(acc.name)) continue;
-        if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
-          skipped.push({ name: acc.name, reason: 'Chưa điền Sheet' });
-          continue;
-        }
-        try {
-          spawnPosterWorker({
-            name: acc.name,
-            extraArgs: ['--continue-on-error'],
-            mode: 'Chạy đăng từ Sheet',
-            onLog: pushFbLog,
-            onStatus: broadcastFbStatus,
-          });
-          started.push(acc.name);
-        } catch (err) {
-          skipped.push({ name: acc.name, reason: err?.message || String(err) });
-        }
-      }
-      return sendJson(res, 200, { ok: true, started, skipped });
-    }
-
-    const posterActMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/(login|extensions|open-chrome|check-pages|stop|resume-batch|run-sheet|test-sheet|dry-run|retry-skipped|reset-state|wipe-data)$/);
-    if (req.method === 'POST' && posterActMatch) {
-      const name = decodeURIComponent(posterActMatch[1]);
-      const action = posterActMatch[2];
-      const acc = loadPosterAccounts().find((a) => a.name === name);
-      if (!acc) return sendJson(res, 404, { error: `Không tìm thấy nick "${name}".` });
-      try {
-        if (action === 'stop') {
-          stopPosterWorker(name);
-          pushFbLog(name, 'Đang gửi lệnh dừng...', 'warn');
-          return sendJson(res, 200, { ok: true });
-        }
-        if (action === 'reset-state') {
-          const removedCount = resetPosterSheetState(name);
-          pushFbLog(name, removedCount > 0 ? `↺ Đã reset sạch tiến độ chạy (${removedCount} file trạng thái Sheet/Batch) về 0 — vẫn giữ nguyên cặp video & lịch sử đăng!` : 'Chưa có file tiến độ cũ nào để xóa.', 'warn');
-          broadcastFbStatus();
-          return sendJson(res, 200, { ok: true, removed: removedCount > 0, removedCount });
-        }
-        if (action === 'wipe-data') {
-          const resWipe = wipePosterAccountData(name);
-          const summary = resWipe.cleared.length ? resWipe.cleared.join(', ') : 'không có dữ liệu cũ';
-          pushFbLog(name, `🧹 Đã xóa sạch toàn bộ dữ liệu VIA (${summary}) — Chrome sẵn sàng đăng nhập nick mới!`, 'warn');
-          broadcastFbStatus();
-          return sendJson(res, 200, resWipe);
-        }
-        if (action === 'login') {
-          openPosterLogin(name);
-          pushFbLog(name, 'Đã mở cửa sổ Chrome đăng nhập FB riêng — đăng nhập xong nhấn Enter ở cửa sổ đen để lưu phiên.', 'info');
-          return sendJson(res, 200, { ok: true });
-        }
-        if (action === 'extensions') {
-          openPosterExtensions(name);
-          pushFbLog(name, 'Đã mở cửa sổ cài tiện ích (Extension) cho profile này.', 'info');
-          return sendJson(res, 200, { ok: true });
-        }
-        if (action === 'open-chrome') {
-          const rOpen = openPosterNormalChrome(name);
-          pushFbLog(name, `🌐 Đã mở Chrome thường (không Playwright/automation) cho profile "${name}" — dùng Meofb bình thường, nhớ đóng cửa sổ trước khi chạy đăng bài tự động.${rOpen.hasAuthProxy ? ' (Nếu Proxy hỏi mật khẩu, hãy tự đăng nhập.)' : ''}`, 'info');
-          return sendJson(res, 200, rOpen);
-        }
-        if (action === 'check-pages') {
-          const savedPages = getSavedPagesForAccount(name).filter((pg) => pg.pageUrl);
-          if (savedPages.length > 0) {
-            const chkCsv = writeCheckPagesCsv(name, savedPages);
-            pushFbLog(name, `🔎 Check ${savedPages.length} Page trực tiếp từ mục "A. PAGE ĐÍCH CỦA ${name}" (không cần Google Sheet)...`, 'info');
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--check-pages', '--sheet', chkCsv],
-              mode: `Check ${savedPages.length} Page (mục A)`,
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-            return sendJson(res, 200, { ok: true, source: 'saved_pages', count: savedPages.length });
-          }
-          if (acc.sheet && !/^DAN_LINK/i.test(acc.sheet)) {
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--check-pages'],
-              mode: 'Check Page còn/mất & view',
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-            return sendJson(res, 200, { ok: true, source: 'sheet' });
-          }
-          return sendJson(res, 400, { error: `Nick "${name}" chưa có Page nào trong mục "A. PAGE ĐÍCH" (bấm "👤 Nạp Page từ VIA" / "Nạp Page từ Sheet" / "📋 Dán list Page" trước)!` });
-        }
-        if (['run-sheet', 'test-sheet', 'dry-run', 'retry-skipped'].includes(action)) {
-          if (!acc.sheet || /^DAN_LINK/i.test(acc.sheet)) {
-            return sendJson(res, 400, { error: `Nick "${name}" chưa điền link Google Sheet (bấm ✏️ Sửa để dán link).` });
-          }
-          if (action === 'run-sheet') {
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--continue-on-error'],
-              mode: 'Chạy đăng từ Sheet',
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-          } else if (action === 'test-sheet') {
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--limit', '1'],
-              mode: 'Test Sheet 1 bài',
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-          } else if (action === 'dry-run') {
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--dry-run'],
-              mode: 'Kiểm tra dữ liệu Sheet',
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-          } else if (action === 'retry-skipped') {
-            spawnPosterWorker({
-              name,
-              extraArgs: ['--retry-skipped', '--continue-on-error'],
-              mode: 'Thử lại dòng bỏ qua',
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-          }
-          return sendJson(res, 200, { ok: true });
-        }
-        if (action === 'resume-batch') {
-          const lb = loadLastBatches()[name];
-          if (!lb || !fs.existsSync(lb.csvPath)) {
-            return sendJson(res, 400, { error: `Nick "${name}" chưa có batch phân phối nào từ Reel Studio.` });
-          }
-          spawnPosterWorker({
-            name,
-            extraArgs: ['--sheet', lb.csvPath, '--state', lb.statePath, '--start', '3', '--continue-on-error'],
-            mode: `Chạy tiếp batch (${lb.count} bài)`,
-            csvPath: lb.csvPath,
-            statePath: lb.statePath,
-            onLog: pushFbLog,
-            onStatus: broadcastFbStatus,
-          });
-          return sendJson(res, 200, { ok: true });
-        }
-      } catch (err) {
-        return sendJson(res, 409, { error: err?.message || String(err) });
-      }
-    }
-
-    const prevPairsMatch = p.match(/^\/api\/poster\/accounts\/([^/]+)\/previous-pairs$/);
-    if (req.method === 'GET' && prevPairsMatch) {
-      const name = decodeURIComponent(prevPairsMatch[1]);
-      if (!validPosterName(name)) return sendJson(res, 400, { error: 'Tên nick không hợp lệ.' });
-      try {
-        return sendJson(res, 200, loadPreviousPairsForAccount(name));
-      } catch (err) {
-        return sendJson(res, 400, { error: err?.message || String(err) });
-      }
-    }
-
-    if (req.method === 'GET' && p === '/api/poster/pages/history') {
-      const pageUrl = String(url.searchParams.get('pageUrl') || '').trim();
-      if (!pageUrl) return sendJson(res, 400, { error: 'Thiếu pageUrl.' });
-      return sendJson(res, 200, await getPagePostedHistory(pageUrl));
-    }
-
-    const delHistMatch = p.match(/^\/api\/poster\/pages\/history\/([^/]+)$/);
-    if (req.method === 'DELETE' && delHistMatch) {
-      const hid = decodeURIComponent(delHistMatch[1]);
-      const ok = deletePostedHistoryItem(hid);
-      if (!ok) return sendJson(res, 404, { error: 'Không tìm thấy bản ghi.' });
-      return sendJson(res, 200, { ok: true });
-    }
-
-    if (req.method === 'POST' && p === '/api/poster/pages/scan-reels') {
-      const body = await readJsonBody(req);
-      const pageUrl = String(body.pageUrl || '').trim();
-      const accountName = String(body.accountName || '').trim();
-      if (!/^https?:\/\//i.test(pageUrl)) return sendJson(res, 400, { error: 'Link Page không hợp lệ.' });
-      try {
-        const resScan = await scanPageReels({
-          pageUrl,
-          accountName,
-          maxReels: Number(body.maxReels || 12),
-          onLog: (m) => pushFbLog(accountName || 'SCAN', m, 'info'),
-        });
-        return sendJson(res, 200, { ok: true, ...resScan });
-      } catch (err) {
-        return sendJson(res, 400, { error: err?.message || String(err) });
-      }
-    }
-
-    if (req.method === 'POST' && p === '/api/poster/dispatch') {
-      const body = await readJsonBody(req);
-      const assignments = Array.isArray(body.assignments) ? body.assignments : [];
-      const startNow = Boolean(body.startNow);
-      const testOne = Boolean(body.testOne);
-      const markQueued = body.markQueued !== false;
-      const delaySecOverride = body.delaySeconds ? Math.max(5, Number(body.delaySeconds)) : 0;
-      const minHoursOverride = body.minHoursBetweenPosts !== undefined && body.minHoursBetweenPosts !== '' ? Math.max(0, Number(body.minHoursBetweenPosts)) : null;
-
-      if (assignments.length === 0) {
-        return sendJson(res, 400, { error: 'Chưa có dòng phân phối nào — hãy bấm "Tự động ghép cặp" trước!' });
-      }
-
-      // Group rows by VIA account (auto-skip globally blacklisted Pages!)
-      const blockedKeys = getBlockedPageKeys();
-      let blockedDropped = 0;
-      const byAcc = new Map();
-      const dispatchedItemIds = new Set();
-      for (const a of assignments) {
-        const nick = String(a.account || '').trim();
-        const pageUrl = String(a.pageUrl || '').trim();
-        const videoPath = String(a.videoPath || '').trim();
-        if (!nick || !pageUrl || !videoPath) continue;
-        if (blockedKeys.has(normPageKey(pageUrl))) {
-          blockedDropped++;
-          continue;
-        }
-        if (!byAcc.has(nick)) byAcc.set(nick, []);
-        byAcc.get(nick).push(a);
-        if (a.itemId) dispatchedItemIds.add(String(a.itemId));
-      }
-      if (byAcc.size === 0) {
-        return sendJson(res, 400, {
-          error: blockedDropped > 0
-            ? `Toàn bộ ${blockedDropped} dòng đều thuộc Danh sách Page bị chặn (mất/0 view) nên đã bị bỏ qua.`
-            : 'Các dòng phân phối thiếu VIA, Link Page hoặc File Video.',
-        });
-      }
-
-      const stamp = `${new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 17)}_${crypto.randomBytes(2).toString('hex')}`;
-      const results = [];
-      const accList = loadPosterAccounts();
-      const allContentsList = await buildAllContents({ onlyComplete: false });
-      const contentsByItemId = new Map(allContentsList.map((it) => [String(it.itemId), it]));
-
-      for (const [nick, rows] of byAcc) {
-        const acc = accList.find((x) => x.name === nick);
-        if (!acc) {
-          results.push({ account: nick, ok: false, error: `Không tìm thấy nick "${nick}"` });
-          continue;
-        }
-        const batch = writeQueueCsv(nick, rows, stamp);
-        recordPostedHistory(nick, rows, contentsByItemId, startNow ? 'dispatched' : 'csv_saved');
-        let started = false;
-        let startError = '';
-        if (startNow) {
-          const extra = ['--sheet', batch.csvPath, '--state', batch.statePath, '--start', '3'];
-          if (delaySecOverride > 0) extra.push('--delay', String(delaySecOverride));
-          if (minHoursOverride !== null) extra.push('--min-hours', String(minHoursOverride));
-          if (testOne) extra.push('--limit', '1');
-          else extra.push('--continue-on-error');
+      const idFilter = Array.isArray(body.itemIds) && body.itemIds.length > 0
+        ? new Set(body.itemIds.map(String))
+        : null;
+      const all = await buildAllContents({ onlyComplete: true });
+      const items = all
+        .filter((it) => it.hasVideo && it.outputPath && (!idFilter || idFilter.has(String(it.itemId))))
+        .map((it) => {
+          let thumbPath = '';
           try {
-            spawnPosterWorker({
-              name: nick,
-              extraArgs: extra,
-              mode: testOne ? `Chạy thử 1 bài` : `Đăng batch (${batch.count} bài)`,
-              csvPath: batch.csvPath,
-              statePath: batch.statePath,
-              onLog: pushFbLog,
-              onStatus: broadcastFbStatus,
-            });
-            started = true;
-          } catch (err) {
-            startError = err?.message || String(err);
+            const st = fs.statSync(it.outputPath);
+            const hash = crypto.createHash('md5').update(`${it.outputPath}|${st.mtimeMs}`).digest('hex');
+            const candidate = path.join(THUMBS_DIR, `${hash}.jpg`);
+            if (fs.existsSync(candidate)) thumbPath = candidate;
+          } catch {}
+          return {
+            itemId: String(it.itemId),
+            title: String(it.title || path.basename(it.outputPath || '')),
+            projectId: String(it.project || 'studio'),
+            projectName: String(it.project || 'Reel Studio'),
+            videoPath: String(it.outputPath),
+            thumbPath,
+            presetId: String(it.presetId || ''),
+            presetName: String(it.presetName || ''),
+            hasVideo: Boolean(it.outputPath && fs.existsSync(it.outputPath)),
+            caption: String(it.cleanCaption || it.caption || it.rawCaption || ''),
+            cleanCaption: String(it.cleanCaption || it.caption || it.rawCaption || ''),
+            chapUrl: String(it.chapUrl || ''),
+            sourceUrl: String(it.reelUrl || it.storyUrl || ''),
+            uploader: String(it.uploader || ''),
+            duration: Number(it.duration || 0) || 0,
+            contentStatus: String(it.contentStatus || 'ready'),
+            createdAt: it.createdAt || new Date().toISOString(),
+          };
+        });
+      const ex = getStudioExchangePaths();
+      fs.mkdirSync(ex.exchangeDir, { recursive: true });
+      const payload = {
+        schemaVersion: 1,
+        tool: 'reel-studio',
+        exportedAt: new Date().toISOString(),
+        total: items.length,
+        items,
+      };
+      fs.writeFileSync(ex.contentPackFile, JSON.stringify(payload, null, 2), 'utf8');
+      pushLog(`📤 Đã xuất gói ${items.length} video sang Poster: ${ex.contentPackFile}`, 'success');
+      return sendJson(res, 200, { ok: true, filePath: ex.contentPackFile, exchangeDir: ex.exchangeDir, count: items.length, exportedAt: payload.exportedAt });
+    }
+
+    if (req.method === 'POST' && p === '/api/exchange/import-report') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const ex = getStudioExchangePaths();
+      let report = body.report || null;
+      let filePath = ex.postedReportFile;
+      if (!report) {
+        if (!fs.existsSync(ex.postedReportFile)) {
+          return sendJson(res, 404, { error: `Chưa tìm thấy "${ex.postedReportFile}". Hãy bấm "📤 Xuất báo cáo về Studio" bên Tool FB Reel Poster trước!` });
+        }
+        report = JSON.parse(fs.readFileSync(ex.postedReportFile, 'utf8').replace(/^\uFEFF/, ''));
+      } else {
+        filePath = 'uploaded-json';
+      }
+      const records = Array.isArray(report?.records) ? report.records : (Array.isArray(report) ? report : []);
+      let updatedItems = 0;
+      const seenItemUpdates = new Set();
+      for (const rec of records) {
+        const itemId = String(rec?.itemId || '').trim();
+        if (!itemId) continue;
+        const st = String(rec?.status || '').toLowerCase();
+        const isFinal = ['done', 'sheet_done', 'dispatched', 'posted'].includes(st);
+        const hit = findAndUpdateItem(itemId, (it) => {
+          let changed = false;
+          if (isFinal && it.contentStatus !== 'used' && it.contentStatus !== 'archived') {
+            it.contentStatus = 'used';
+            changed = true;
+          } else if (st === 'csv_saved' && (!it.contentStatus || it.contentStatus === 'ready')) {
+            it.contentStatus = 'queued';
+            changed = true;
+          }
+          if (rec.postedAt && (!it.lastPostedAt || Date.parse(rec.postedAt) > Date.parse(it.lastPostedAt))) {
+            it.lastPostedAt = rec.postedAt;
+            it.lastPostedAccount = rec.account || '';
+            it.lastPostedPageUrl = rec.pageUrl || '';
+            changed = true;
+          }
+          return changed;
+        });
+        if (hit && !seenItemUpdates.has(itemId)) {
+          seenItemUpdates.add(itemId);
+          updatedItems++;
+        }
+      }
+      if (updatedItems > 0) broadcast('jobs_sync', { jobs: loadJobs() });
+      pushLog(`📥 Đã đọc báo cáo Poster (${records.length} bản ghi, cập nhật ${updatedItems} content).`, 'info');
+      return sendJson(res, 200, { ok: true, filePath, totalRecords: records.length, updatedItems });
+    }
+
+    const bulkScrapeTtcMatch = p.match(/^\/api\/jobs\/([^/]+)\/bulk-scrape-ttc$/);
+    if (req.method === 'POST' && bulkScrapeTtcMatch) {
+      const jobId = decodeURIComponent(bulkScrapeTtcMatch[1]);
+      const body = await readJsonBody(req);
+      const doTtc = body.autoPublishTtc !== false;
+      const initJobs = loadJobs();
+      const initJob = initJobs.find((j) => j.id === jobId);
+      if (!initJob) return sendJson(res, 404, { error: 'Không tìm thấy job.' });
+
+      const targets = [];
+      for (let i = 0; i < (initJob.reels || []).length; i++) {
+        const r = initJob.reels[i];
+        if (!r || r.status !== 'downloaded') continue;
+        if (r.scrapeStatus === 'done') continue;
+        const firstIt = (initJob.items || []).find((it) => it.reelUrl === r.url);
+        const srcUrl = unwrapRedirectUrl(String(r.sourceUrl || firstIt?.sourceUrls?.[0] || '').trim());
+        if (!/^https?:\/\//i.test(srcUrl)) continue;
+        if (/cloudflare|captcha|chặn bot/i.test(String(r.scrapeError || ''))) continue;
+        targets.push({ idx: i, srcUrl });
+      }
+      if (targets.length === 0) {
+        return sendJson(res, 400, { error: 'Không còn bài nào có link báo chưa cào (bài bị Cloudflare chặn cần tự xử lý tay).' });
+      }
+
+      const maxCh = Math.max(1, Math.min(20, Number(body.maxChapters ?? initJob.maxChapters ?? 20) || 20));
+      for (const t of targets) {
+        const r = initJob.reels[t.idx];
+        r.sourceUrl = t.srcUrl;
+        r.scrapeStatus = 'scraping';
+        r.scrapeError = '';
+      }
+      saveJobs(initJobs, initJob);
+      pushLog(`↻ Bắt đầu cào hàng loạt ${targets.length} bài${doTtc ? ' + tự đăng TTC lấy Link Chap 1' : ''}...`, 'info', jobId);
+
+      const updateOne = (idx, fn) => {
+        const fj = loadJobs();
+        const fjob = fj.find((x) => x.id === jobId);
+        if (!fjob || !fjob.reels || !fjob.reels[idx]) return null;
+        fn(fjob, fjob.reels[idx]);
+        saveJobs(fj, fjob);
+        return fjob;
+      };
+
+      void (async () => {
+        const scrapedOk = [];
+        let cursor = 0;
+        const workers = Math.max(1, Math.min(6, targets.length));
+        const runScrape = async () => {
+          while (true) {
+            const k = cursor++;
+            if (k >= targets.length) break;
+            const { idx, srcUrl } = targets[k];
+            const snapJob = loadJobs().find((x) => x.id === jobId);
+            const snapReel = snapJob?.reels?.[idx];
+            if (!snapJob || !snapReel) continue;
+            try {
+              const scDir = path.join(snapJob.jobOutDir || path.join(snapJob.outputDir || OUTPUTS_DIR, snapJob.id), 'scraped');
+              const sc = await scrapeStoryUrl({
+                url: srcUrl,
+                maxChapters: maxCh,
+                outDir: scDir,
+                slug: safeFileName(snapReel.meta?.id || `reel_${idx + 1}`),
+                onLog: (m) => pushLog(m, 'info', `CÀO#${idx + 1}`),
+              });
+              let pendingCnt = 0;
+              updateOne(idx, (j, r) => {
+                r.scrapeStatus = 'done';
+                r.scrapeError = '';
+                r.scraped = {
+                  title: sc.title,
+                  chapterCount: sc.chapterCount,
+                  totalChars: sc.totalChars,
+                  jsonPath: sc.jsonPath,
+                  txtPath: sc.txtPath,
+                };
+                for (const it of (j.items || [])) {
+                  if (it.reelUrl === r.url) {
+                    it.scrapedTitle = sc.title;
+                    it.chapterCount = sc.chapterCount;
+                    it.scrapedJsonPath = sc.jsonPath;
+                    it.scrapedTxtPath = sc.txtPath;
+                    if (it.status === 'waiting_article') {
+                      it.status = 'queued_render';
+                      it.error = '';
+                      pendingCnt++;
+                    }
+                  }
+                }
+              });
+              if (pendingCnt > 0) {
+                renderWaitingItemsForReel(jobId, idx).catch(() => {});
+              }
+              scrapedOk.push({ idx, srcUrl, title: sc.title, jsonPath: sc.jsonPath });
+            } catch (scErr) {
+              updateOne(idx, (_j, r) => {
+                r.scrapeStatus = 'needs_manual';
+                r.scrapeError = scErr?.message || String(scErr);
+              });
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: workers }, () => runScrape()));
+        pushLog(`✅ Đã cào xong ${scrapedOk.length}/${targets.length} bài!`, 'success', jobId);
+
+        if (doTtc && scrapedOk.length > 0) {
+          const settings = loadSettings();
+          const cms = settings.cmsConfig || {};
+          for (const entry of scrapedOk) {
+            const { idx, srcUrl, title, jsonPath } = entry;
+            const snapJob = loadJobs().find((x) => x.id === jobId);
+            const snapReel = snapJob?.reels?.[idx];
+            if (!snapJob || !snapReel) continue;
+            if (/^https?:\/\//i.test(String(snapReel.chap1Url || ''))) continue;
+            updateOne(idx, (_j, r) => { r.ttcStatus = 'queued'; r.ttcError = ''; });
+            try {
+              const prep = await prepareStoryForTtc({
+                startUrl: srcUrl,
+                scraped: { title, jsonPath },
+                maxChapters: maxCh,
+                outDir: scrapeDirOf(snapJob),
+                slug: safeFileName(snapReel.meta?.id || `reel_${idx + 1}`),
+                onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
+              });
+              if (prep.rescraped) updateOne(idx, (j, r) => applyScrapedToJob(j, r, prep.rescraped));
+              const pub = await publishToTtcStudio({
+                chapterUrls: prep.chapterUrls,
+                skipUrlImport: prep.skipUrlImport,
+                storyTitle: prep.storyTitle,
+                scrapedJsonPath: prep.scrapedJsonPath,
+                portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
+                siteId: cms.siteId || '',
+                targetDomain: cms.domain || '',
+                cmsEmail: cms.email || '',
+                cmsPassword: cms.password || '',
+                maxChapters: maxCh,
+                headless: true,
+                onStart: () => updateOne(idx, (_j, r) => { r.ttcStatus = 'publishing'; }),
+                onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
+              });
+              updateOne(idx, (j, r) => {
+                r.ttcStatus = 'done';
+                r.chap1Url = pub.chap1Url || '';
+                r.ttcPublishedCount = Number(pub.count || 0);
+                r.ttcExpectedCount = Number(pub.expectedCount || pub.count || 0);
+                r.ttcPartial = Boolean(pub.partial);
+                r.ttcError = pub.partial ? `Cảnh báo: chỉ đăng được ${r.ttcPublishedCount}/${r.ttcExpectedCount} chương (bài chưa đủ, sẽ không tự tái sử dụng).` : '';
+                for (const it of (j.items || [])) {
+                  if (it.reelUrl === r.url && pub.chap1Url) it.chapUrl = pub.chap1Url;
+                }
+              });
+              pushLog(`🎉 Xong TTC #${idx + 1} — Link Chap 1: ${pub.chap1Url || '(trống)'}`, 'success', `TTC#${idx + 1}`);
+            } catch (ttcErr) {
+              updateOne(idx, (_j, r) => { r.ttcStatus = 'error'; r.ttcError = ttcErr?.message || String(ttcErr); });
+              pushLog(`⚠️ TTC #${idx + 1} lỗi: ${ttcErr?.message || ttcErr}`, 'warn', `TTC#${idx + 1}`);
+            }
           }
         }
-        results.push({ account: nick, ok: !startError, started, startError, ...batch });
-      }
+      })();
 
-      // Mark dispatched items as 'queued' inside jobs.json / manual_contents.json so Kết quả & Xuất file updates cleanly
-      if (markQueued && dispatchedItemIds.size > 0) {
-        let anyChanged = false;
-        for (const itemId of dispatchedItemIds) {
-          const hit = findAndUpdateItem(itemId, (it) => {
-            if (!it.contentStatus || it.contentStatus === 'ready') {
-              it.contentStatus = 'queued';
-              anyChanged = true;
-            }
-          });
-          if (hit && hit.source === 'job') anyChanged = true;
-        }
-        if (anyChanged) {
-          broadcast('jobs_sync', { jobs: loadJobs() });
-        }
-      }
-
-      broadcastFbStatus();
-      return sendJson(res, 200, { ok: true, results });
+      return sendJson(res, 200, { ok: true, count: targets.length });
     }
 
     const activeBulkCmtJobs = globalThis.__rsBulkCmtJobs || (globalThis.__rsBulkCmtJobs = new Map());
@@ -3046,8 +3235,7 @@ const server = http.createServer(async (req, res) => {
       const job = jobs.find((j) => j.id === jobId);
       if (job) {
         job.bulkCmtRunning = false;
-        saveJobs(jobs);
-        broadcast('job', job);
+        saveJobs(jobs, job);
       }
       pushLog(`⏹ Đã dừng quét Cmt hàng loạt cho job ${jobId}${dropped ? ` (hủy ${dropped} bài đang chờ)` : ''}.`, 'warn', jobId);
       return sendJson(res, 200, { ok: true, dropped });
@@ -3085,8 +3273,7 @@ const server = http.createServer(async (req, res) => {
       const st = { cancelled: false };
       activeBulkCmtJobs.set(jobId, st);
       initJob.bulkCmtRunning = true;
-      saveJobs(initJobs);
-      broadcast('job', initJob);
+      saveJobs(initJobs, initJob);
       pushLog(`💬 Bắt đầu quét Cmt hàng loạt cho ${targets.length} bài thiếu link (1 Chrome ấm, timeout 40s/bài)...`, 'info', jobId);
 
       const updateOne = (idx, fn) => {
@@ -3094,8 +3281,7 @@ const server = http.createServer(async (req, res) => {
         const fjob = fj.find((x) => x.id === jobId);
         if (!fjob || !fjob.reels || !fjob.reels[idx]) return null;
         fn(fjob, fjob.reels[idx]);
-        saveJobs(fj);
-        broadcast('job', fjob);
+        saveJobs(fj, fjob);
         return fjob;
       };
 
@@ -3201,8 +3387,7 @@ const server = http.createServer(async (req, res) => {
           const fjob = fj.find((x) => x.id === jobId);
           if (fjob) {
             fjob.bulkCmtRunning = false;
-            saveJobs(fj);
-            broadcast('job', fjob);
+            saveJobs(fj, fjob);
           }
           pushLog(`✅ Hoàn tất quét Cmt hàng loạt (${targets.length} bài): tìm thấy ${foundCnt} link, cào xong ${scrapedCnt}, chưa thấy/lỗi ${missCnt}.`, 'success', jobId);
         }
@@ -3242,8 +3427,7 @@ const server = http.createServer(async (req, res) => {
               it.sourceOrigin = r.sourceOrigin;
             }
           }
-          saveJobs(freshJobs);
-          broadcast('job', freshJob);
+          saveJobs(freshJobs, freshJob);
         }
         return sendJson(res, 200, cmt);
       } catch (err) {
@@ -3263,8 +3447,7 @@ const server = http.createServer(async (req, res) => {
         const freshJob = freshJobs.find((j) => j.id === jobId);
         if (!freshJob || !freshJob.reels || !freshJob.reels[idx]) return null;
         updater(freshJob, freshJob.reels[idx]);
-        saveJobs(freshJobs);
-        broadcast('job', freshJob);
+        saveJobs(freshJobs, freshJob);
         return freshJob;
       };
 
@@ -3306,15 +3489,20 @@ const server = http.createServer(async (req, res) => {
       });
 
       try {
-        const chUrls = await discoverChapterUrlsForTtc({
+        const prep = await prepareStoryForTtc({
           startUrl,
+          scraped: snapReel.scraped,
           maxChapters: maxCh,
+          outDir: scrapeDirOf(snapJob),
+          slug: safeFileName(snapReel.meta?.id || `reel_${idx + 1}`),
           onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
         });
+        if (prep.rescraped) updateTtcReel((j, r) => applyScrapedToJob(j, r, prep.rescraped));
         const pub = await publishToTtcStudio({
-          chapterUrls: chUrls,
-          storyTitle,
-          scrapedJsonPath: snapReel.scraped?.jsonPath || '',
+          chapterUrls: prep.chapterUrls,
+          skipUrlImport: prep.skipUrlImport,
+          storyTitle: prep.storyTitle || storyTitle,
+          scrapedJsonPath: prep.scrapedJsonPath,
           portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
           siteId: cms.siteId || '',
           targetDomain: cms.domain || '',
@@ -3397,8 +3585,7 @@ const server = http.createServer(async (req, res) => {
         r.ttcStatus = 'queued';
         r.ttcError = '';
       }
-      saveJobs(initJobs);
-      broadcast('job', initJob);
+      saveJobs(initJobs, initJob);
       pushLog(`🚀 Đã xếp hàng đăng bù TTC Studio cho ${targets.length} bài trong dự án ${jobId} (chạy tuần tự 1 phiên Chrome ấm)...`, 'info', jobId);
 
       // Helper always reloads latest jobs.json so concurrent updates never overwrite each other
@@ -3407,8 +3594,7 @@ const server = http.createServer(async (req, res) => {
         const freshJob = freshJobs.find((j) => j.id === jobId);
         if (!freshJob || !freshJob.reels || !freshJob.reels[idx]) return null;
         updater(freshJob, freshJob.reels[idx]);
-        saveJobs(freshJobs);
-        broadcast('job', freshJob);
+        saveJobs(freshJobs, freshJob);
         return freshJob;
       };
 
@@ -3480,15 +3666,20 @@ const server = http.createServer(async (req, res) => {
 
           try {
             pushLog(`🚀 [${k + 1}/${targets.length}] Bắt đầu đăng bù TTC Reels #${idx + 1}...`, 'info', `TTC#${idx + 1}`);
-            const chUrls = await discoverChapterUrlsForTtc({
+            const prep = await prepareStoryForTtc({
               startUrl,
+              scraped: snapReel.scraped,
               maxChapters: maxCh,
+              outDir: scrapeDirOf(snapJob),
+              slug: safeFileName(snapReel.meta?.id || `reel_${idx + 1}`),
               onLog: (m) => pushLog(m, 'info', `TTC#${idx + 1}`),
             });
+            if (prep.rescraped) updateBulkReel(idx, (j, r) => applyScrapedToJob(j, r, prep.rescraped));
             const pub = await publishToTtcStudio({
-              chapterUrls: chUrls,
-              storyTitle: snapReel.scraped?.title || '',
-              scrapedJsonPath: snapReel.scraped?.jsonPath || '',
+              chapterUrls: prep.chapterUrls,
+              skipUrlImport: prep.skipUrlImport,
+              storyTitle: prep.storyTitle,
+              scrapedJsonPath: prep.scrapedJsonPath,
               portalUrl: cms.portalUrl || 'https://cms.ttcnetwork.site',
               siteId: cms.siteId || '',
           targetDomain: cms.domain || '',
@@ -3560,8 +3751,7 @@ const server = http.createServer(async (req, res) => {
       reel.sourceUrl = nextUrl;
       reel.scrapeStatus = 'scraping';
       reel.scrapeError = '';
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
 
       const jobOutDir = job.jobOutDir || path.join(job.outputDir || OUTPUTS_DIR, jobId);
       try {
@@ -3590,8 +3780,7 @@ const server = http.createServer(async (req, res) => {
             it.scrapedTxtPath = sc.txtPath;
           }
         }
-        saveJobs(jobs);
-        broadcast('job', job);
+        saveJobs(jobs, job);
         const hasWaiting = (job.items || []).some((it) => it.reelUrl === reel.url && it.status === 'waiting_article');
         if (hasWaiting && !activeJobs.has(jobId)) {
           renderWaitingItemsForReel(jobId, idx).catch((e) => pushLog(`❌ Lỗi tự render sau cào bù: ${e?.message || e}`, 'error', jobId));
@@ -3600,8 +3789,7 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         reel.scrapeStatus = 'needs_manual';
         reel.scrapeError = err?.message || String(err);
-        saveJobs(jobs);
-        broadcast('job', job);
+        saveJobs(jobs, job);
         return sendJson(res, 400, { error: reel.scrapeError });
       }
     }
@@ -3616,8 +3804,7 @@ const server = http.createServer(async (req, res) => {
       const reel = job.reels[idx];
       reel.ttcStatus = '';
       reel.ttcError = '';
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
       pushLog(`↩ Đã hủy chờ lượt TTC cho Reels #${idx + 1} — bạn có thể Cào/Đăng lại ngay!`, 'info', `TTC#${idx + 1}`);
       return sendJson(res, 200, { ok: true });
     }
@@ -3707,8 +3894,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
       pushLog(`📋 Đã lưu nội dung dán tay cho Reels #${idx + 1}: "${baseTitle}" (${chapters.length} chương, ${totalChars.toLocaleString()} ký tự)!`, 'success', `REEL#${idx + 1}`);
       if (pendingCnt > 0) {
         renderWaitingItemsForReel(jobId, idx).catch((e) => pushLog(`❌ Lỗi render sau dán tay: ${e?.message || e}`, 'error', jobId));
@@ -3720,8 +3906,7 @@ const server = http.createServer(async (req, res) => {
           const freshJob = freshJobs.find((j) => j.id === jobId);
           if (!freshJob || !freshJob.reels || !freshJob.reels[idx]) return;
           updater(freshJob, freshJob.reels[idx]);
-          saveJobs(freshJobs);
-          broadcast('job', freshJob);
+          saveJobs(freshJobs, freshJob);
         };
         const settings = loadSettings();
         const cms = settings.cmsConfig || {};
@@ -3796,8 +3981,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
       pushLog(`✍️ Đã gắn link báo thủ công cho Reels #${idx + 1}: ${chapUrl} → bắt đầu render ${pendingCnt} video!`, 'success', `REEL#${idx + 1}`);
       if (pendingCnt > 0) {
         renderWaitingItemsForReel(jobId, idx).catch((e) => pushLog(`❌ Lỗi render sau gắn link thủ công: ${e?.message || e}`, 'error', jobId));
@@ -3866,8 +4050,7 @@ const server = http.createServer(async (req, res) => {
       if (job) {
         job.status = 'paused';
         job.pausedAt = new Date().toISOString();
-        saveJobs(jobs);
-        broadcast('job', job);
+        saveJobs(jobs, job);
       }
       pushLog(`⏸ Đã tạm dừng job ${id} — các tác vụ đang chạy dở sẽ kết thúc gọn rồi chờ bạn bấm Tiếp tục.`, 'warn', id);
       return sendJson(res, 200, { ok: true, job: job || null });
@@ -3884,8 +4067,7 @@ const server = http.createServer(async (req, res) => {
         if (job) {
           job.status = 'running';
           delete job.pausedAt;
-          saveJobs(jobs);
-          broadcast('job', job);
+          saveJobs(jobs, job);
         }
         if (typeof ctrl.wakePause === 'function') ctrl.wakePause();
         pushLog(`▶ Đã tiếp tục chạy job ${id}!`, 'info', id);
@@ -3906,8 +4088,7 @@ const server = http.createServer(async (req, res) => {
         const nextConc = Math.max(1, Math.min(8, Number(body.concurrency) || 2));
         if (nextConc !== job.concurrency) {
           job.concurrency = nextConc;
-          saveJobs(jobs);
-          broadcast('job', job);
+          saveJobs(jobs, job);
         }
       }
       runPipelineJob(id, { isResume: true }).catch((err) => {
@@ -3935,6 +4116,7 @@ const server = http.createServer(async (req, res) => {
         cancelPendingFbTasks('Đã hủy job.');
         pushLog(`Đã gỡ trạng thái "Đang chạy" bị treo của job ${id} — bạn có thể bấm 🗑 để xóa.`, 'warn', id);
       }
+      if (ctrl) detachLiveJob(id);
       const jobs = loadJobs();
       const job = jobs.find((j) => j.id === id);
       if (job) {
@@ -3950,8 +4132,7 @@ const server = http.createServer(async (req, res) => {
             it.status = 'cancelled';
           }
         }
-        saveJobs(jobs);
-        broadcast('job', job);
+        saveJobs(jobs, job);
       }
       return sendJson(res, 200, { ok: true, job: job || null });
     }
@@ -4059,8 +4240,7 @@ const server = http.createServer(async (req, res) => {
 
       const jobs = loadJobs();
       jobs.unshift(cloneJob);
-      saveJobs(jobs);
-      broadcast('job', cloneJob);
+      saveJobs(jobs, cloneJob);
       if (!useSource) {
         pushLog(`⚠️ Không thấy video gốc — đang render biến thể từ file đã xuất: ${path.basename(inputVideo)}`, 'warn', jobId);
       }
@@ -4225,8 +4405,7 @@ const server = http.createServer(async (req, res) => {
 
       const jobs = loadJobs();
       jobs.unshift(cloneJob);
-      saveJobs(jobs);
-      broadcast('job', cloneJob);
+      saveJobs(jobs, cloneJob);
       pushLog(`🎨 [Nhân bản hàng loạt] Tạo job ${jobId}: ${newReels.length} video gốc → ${newItems.length} biến thể mới${skippedExistingCount ? ` (bỏ qua ${skippedExistingCount} đã có)` : ''}${fallbackCount ? ` · ${fallbackCount} lấy từ file đã xuất` : ''}!`, 'info', jobId);
       runPipelineJob(jobId).catch((err) => {
         activeJobs.delete(jobId);
@@ -4255,8 +4434,7 @@ const server = http.createServer(async (req, res) => {
       for (const field of ['id', 'page', 'chapUrl', 'cleanCaption']) {
         if (body[field] !== undefined) item[field] = String(body[field]);
       }
-      saveJobs(jobs);
-      broadcast('job', job);
+      saveJobs(jobs, job);
       return sendJson(res, 200, item);
     }
 
@@ -4854,7 +5032,21 @@ try {
       fixedStale++;
     }
   }
-  if (fixedStale > 0) {
+  // Dọn các link chết còn sót lại trong job cũ (chỉ những dòng chưa có video, truyện hay link nào).
+  let swept = 0;
+  for (const bj of bootJobs) {
+    let n = 0;
+    for (const r of (bj.reels || [])) {
+      if (r.status !== 'error' || !isVideoGone(r.error)) continue;
+      if (r.meta?.videoPath || r.sourceUrl || r.chap1Url || r.scraped) continue;
+      dropDeadReel(bj, r);
+      n++;
+    }
+    if (n > 0 && bj.status === 'partial' && bj.items.length > 0 && bj.items.every((it) => it.status === 'done')) bj.status = 'done';
+    swept += n;
+  }
+  if (swept > 0) console.log(`[Reel Studio] Đã tự bỏ ${swept} link không tải được khỏi các job cũ.`);
+  if (fixedStale > 0 || swept > 0) {
     saveJobs(bootJobs);
     console.log(`[Reel Studio] Đã tự gỡ trạng thái treo cho ${fixedStale} job cũ.`);
   }
@@ -4913,7 +5105,6 @@ async function runBackgroundAutoUpdate() {
       for (const rel of filesToUpdate) {
         const tmpPath = path.join(tmpDir, rel);
         const dstPath = resolveUpdateTarget(rel);
-        if (rel === 'fb-reel-poster/post_reels.mjs' && !fs.existsSync(path.dirname(dstPath))) continue;
         fs.mkdirSync(path.dirname(dstPath), { recursive: true });
         fs.copyFileSync(tmpPath, dstPath);
         updatedFiles.push(rel);
@@ -4981,7 +5172,18 @@ function logServerFatal(kind, err) {
 process.on('unhandledRejection', (reason) => logServerFatal('UNHANDLED_REJECTION', reason));
 process.on('uncaughtException', (err) => logServerFatal('UNCAUGHT_EXCEPTION', err));
 
+server.on('error', (err) => {
+  if (err?.code === 'EADDRINUSE') {
+    // Reel Studio đã chạy sẵn: bản này thoát và không ghi gì vào dữ liệu job.
+    console.log(`[Reel Studio] Cổng ${PORT} đang được dùng — tool đã chạy sẵn, bỏ qua lần mở này.`);
+    process.exit(0);
+  }
+  logServerFatal('SERVER_ERROR', err);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
+  jobStore.writable = true;
+  runJobTick();
   console.log(`\n================================================`);
   console.log(`  Reel Studio đang chạy tại:`);
   console.log(`  http://127.0.0.1:${PORT}`);
