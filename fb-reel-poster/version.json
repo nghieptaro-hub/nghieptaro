@@ -1,0 +1,11 @@
+{
+  "version": "2.0.0",
+  "note": "Tách độc lập FB Reel Poster Pro v2.0.0: thêm Login bằng Cookie, nhận diện cài sẵn Meofb Extension, sửa lỗi đăng cmt & chống cmt nhầm bài cũ, thumbnail video & ghép cặp đúng thứ tự A↔B, trao đổi 2 chiều với Reel Studio, chạy ẩn không cửa sổ CMD, tách riêng icon taskbar và nút tự cập nhật GitHub.",
+  "files": [
+    "post_reels.mjs",
+    "poster_core.mjs",
+    "server.mjs",
+    "ui/index.html",
+    "Start_Tool.bat"
+  ]
+}
